@@ -130,6 +130,34 @@ describe('WiZ signed UDP writes', () => {
         f.readbacks[1]();
         f.receive({ method: 'getPilot', result: { state: false, dimming: 25 } });
         assert.deepEqual(f.updates.at(-1), { address: home1, state: false, dimming: 25 });
+
+        const external = fixture({ polling_intervall: 0, register_devices: true });
+        external.adapter.WIZ__SET_COLOR_RGB(home1, [255, 0, 0]);
+        await flush();
+        external.receive(signedReply());
+        now += 200;
+        external.readbacks[0]();
+        external.receive({ method: 'getPilot', result: { r: 255, g: 0, b: 0 } });
+        assert.deepEqual(external.updates.at(-1).rgb, [255, 0, 0]);
+
+        now += 300;
+        external.receive({ method: 'syncPilot', params: { r: 0, g: 200, b: 100, dimming: 75 } });
+        external.receive({ method: 'syncPilot', params: { g: 200 } });
+        assert.deepEqual(external.updates.at(-2), { address: home1, dimming: 75 });
+        assert.equal(external.delays.filter(delay => delay === 500).length, 1);
+        const reconcile = external.timers[external.delays.indexOf(500)];
+        external.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        now += 500;
+        reconcile();
+        external.receive({ method: 'getPilot', result: { r: 255, g: 0, b: 0 } });
+        assert.equal(external.updates.at(-1).rgb, undefined);
+        external.receive({ method: 'getPilot', result: { r: 0, g: 200, b: 100 } });
+        assert.deepEqual(external.updates.at(-1).rgb, [0, 200, 100]);
+
+        external.adapter.WIZ__SET_COLOR(home1, 'r', 5);
+        await flush();
+        assert.equal(external.sends.at(-1).wire, signedWire({ r: 5, g: 200, b: 100 }, key1, timestamp + 1));
     });
 
     it('signs the payloads from every setPilot command handler', async () => {
@@ -200,8 +228,23 @@ describe('WiZ signed UDP writes', () => {
         const colorTempCount = f.sends.length;
         f.receive(signedReply());
         await flush();
-        assert.equal(f.sends.length, colorTempCount);
+        assert.equal(f.sends.length, colorTempCount + 1);
+        assert.equal(JSON.parse(f.sends.at(-1).wire).method, 'getPilot');
+        f.receive({ method: 'getPilot', result: { temp: 2700, r: 30 } });
+        await flush();
+        assert.equal(f.sends.length, colorTempCount + 1);
         assert.match(f.logs.join(), /current RGB color is missing/);
+
+        f.adapter.WIZ__SET_COLOR_RGB(home1, [255, 0, 0]);
+        f.adapter.WIZ__SET_COLOR(home1, 'w', 100);
+        await flush();
+        f.receive(signedReply());
+        await flush();
+        assert.equal(JSON.parse(f.sends.at(-1).wire).method, 'getPilot');
+        f.receive({ method: 'getPilot', result: { ...rgb, c: 60 } });
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ ...rgb, w: 100, c: 60 }));
+        f.receive(signedReply());
 
         const statesWritten = new Map();
         f.adapter.WIZ__UPDATE_STATES = f.updateStates;
@@ -209,12 +252,44 @@ describe('WiZ signed UDP writes', () => {
         f.adapter.WIZ__GETPILOT(home1);
         await flush();
         f.receive({ method: 'getPilot', result: { ...rgb, sceneId: 7 } });
+        assert.deepEqual(statesWritten.get('192_0_2_1.colors.rgb'), { val: '[255,0,0]', ack: true });
+        statesWritten.delete('192_0_2_1.colors.rgb');
         f.adapter.WIZ__GETPILOT(home1);
         await flush();
-        f.receive({ method: 'getPilot', result: { g: 255 } });
-        assert.deepEqual(statesWritten.get('192_0_2_1.led.sceneId'), { val: 7, ack: true });
-        assert.deepEqual(statesWritten.get('192_0_2_1.colors.rgb'), { val: '[255,255,0]', ack: true });
-        assert.deepEqual(statesWritten.get('192_0_2_1.colors.hue'), { val: 60, ack: true });
+        f.receive({ method: 'getPilot', result: { g: 200, sceneid: 8 } });
+        assert.deepEqual(statesWritten.get('192_0_2_1.led.sceneId'), { val: 8, ack: true });
+        assert.equal(statesWritten.get('192_0_2_1.colors.rgb'), undefined);
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { r: 21, b: 30, sceneId: 8 } });
+        assert.deepEqual(statesWritten.get('192_0_2_1.colors.rgb'), { val: '[21,200,30]', ack: true });
+        statesWritten.delete('192_0_2_1.colors.rgb');
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { r: 10, temp: 2700 } });
+        assert.equal(statesWritten.get('192_0_2_1.colors.rgb'), undefined);
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { g: 20, b: 30, temp: 2700 } });
+        assert.deepEqual(statesWritten.get('192_0_2_1.colors.rgb'), { val: '[10,20,30]', ack: true });
+
+        const uncertain = fixture({ polling_intervall: 0, register_devices: false });
+        uncertain.adapter.maxAttempt = 1;
+        uncertain.adapter.WIZ__SET_COLOR_RGB(home1, [255, 0, 0]);
+        uncertain.adapter.WIZ__SET_COLOR_HUE(home1, 120);
+        await flush();
+        uncertain.timers[0]();
+        assert.equal(uncertain.readbacks.length, 1);
+        uncertain.readbacks[0]();
+        assert.equal(JSON.parse(uncertain.sends.at(-1).wire).method, 'getPilot');
+        uncertain.receive({ method: 'getPilot', result: { r: 204, g: 102, b: 51 } });
+        uncertain.timers[1]();
+        await flush();
+        assert.equal(uncertain.sends.length, 2);
+        assert.match(uncertain.logs.join(), /prerequisite did not succeed/);
+        uncertain.adapter.WIZ__SET_COLOR_HUE(home1, 240);
+        await flush();
+        assert.equal(uncertain.sends.at(-1).wire, signedWire(hue));
     });
 
     for (const code of [-32602, -32605]) {
@@ -414,6 +489,35 @@ describe('WiZ signed UDP writes', () => {
         timeOutPoll();
         await flush();
         assert.deepEqual(f.updates.at(-1), { address: home1, state: true });
+
+        const waiting = fixture();
+        const start = Math.floor(now / 1000);
+        waiting.adapter.WIZ__SET_SCENE(home1, 7);
+        waiting.adapter.WIZ__SET_COLOR_HUE(home1, 120);
+        await flush();
+        now += 9500;
+        waiting.adapter.WIZ__SET_STATE(home1, false);
+        waiting.receive(signedReply('result', { success: true }, start + 9));
+        await flush();
+        assert.equal(JSON.parse(waiting.sends.at(-1).wire).method, 'getPilot');
+        assert.equal(waiting.delays[1], 500);
+        now += 500;
+        waiting.timers[1]();
+        await flush();
+        assert.equal(waiting.sends.at(-1).wire, signedWire({ state: false }, key1, start + 10));
+        assert.equal(waiting.sends.length, 3);
+
+        const closing = fixture();
+        closing.adapter.WIZ__SET_COLOR_HUE(home1, 120);
+        await flush();
+        assert.equal(JSON.parse(closing.sends.at(-1).wire).method, 'getPilot');
+        closing.adapter.onUnload(() => {});
+        closing.receive({ method: 'getPilot', result: { r: 255, g: 0, b: 0 } });
+        for (const timer of closing.timers) {
+            timer();
+        }
+        await flush();
+        assert.equal(closing.sends.length, 1);
     });
 
     it('blocks only writes assigned to a missing or invalid key', async () => {

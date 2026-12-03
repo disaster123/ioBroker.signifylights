@@ -23,14 +23,17 @@ const SIGNED_WRITE_EXPIRY = 10_000;
 const SIGNED_REPLY_DRAIN = 1_000;
 const SIGNED_REPLY_CLOCK_SKEW = 5;
 const SIGNED_READBACK_DELAY = 200;
-const PILOT_CHANNELS = ['r', 'g', 'b', 'w', 'c'];
+const SIGNED_READBACK_TIMEOUT = 2500;
+const SIGNED_COLOR_WAIT = 3500;
+const RGB_CHANNELS = ['r', 'g', 'b'];
+const PILOT_CHANNELS = [...RGB_CHANNELS, 'w', 'c'];
+const COLOR_FIELDS = [...PILOT_CHANNELS, 'sceneId', 'sceneid', 'temp', 'rgb', 'hsv', 'hsl', 'hex', 'hue'];
 
 /* eslint-disable jsdoc/check-tag-names -- checkJs needs standalone type declarations. */
 /**
  * @typedef {{
  *   key: Buffer,
  *   params: Record<string, unknown> | (() => Record<string, unknown> | null | Promise<Record<string, unknown> | null>),
- *   prepared?: Promise<Record<string, unknown> | null>,
  *   sentParams?: Record<string, unknown>,
  *   kind?: string,
  *   outcome: {success?: boolean},
@@ -47,7 +50,19 @@ const PILOT_CHANNELS = ['r', 'g', 'b', 'w', 'c'];
  * @typedef {{pending: SignedWrite[], active?: SignedWrite, drain?: ioBroker.Timeout, lastColor?: SignedWrite['outcome']}} SignedWriteQueue
  */
 /**
- * @typedef {{channels: Record<string, number>, revision: number, ignorePushUntil: number, sceneId?: number, temperature?: number}} SignedColor
+ * @typedef {{channels: Record<string, number>, sceneId?: number, temp?: number}} PilotColor
+ */
+/**
+ * @typedef {{
+ *   promise: Promise<void>, resolve: () => void, readyAt: number,
+ *   revision?: number, startedAt?: number, id?: string, deadline?: ioBroker.Timeout
+ * }} SignedReadback
+ */
+/**
+ * @typedef {{
+ *   observed: PilotColor, intent?: PilotColor, revision: number, guardUntil: number, readAfter: number, reconciling?: boolean,
+ *   pendingReadback?: SignedReadback, readback?: SignedReadback, readTimer?: ioBroker.Timeout, readAt?: number
+ * }} SignedColor
  */
 /* eslint-enable jsdoc/check-tag-names */
 
@@ -75,6 +90,36 @@ function changesColor(kind) {
     );
 }
 
+function pilotColor(report) {
+    const channels = Object.fromEntries(
+        PILOT_CHANNELS.filter(channel => isColorChannel(report[channel])).map(channel => [channel, report[channel]]),
+    );
+    const sceneId = [report.sceneId, report.sceneid].find(value => Number.isInteger(value) && value >= 0);
+    // Temperature zero alone means unknown. RGB channels alongside it indicate color mode.
+    const temp =
+        Number.isInteger(report.temp) &&
+        (report.temp > 0 || (report.temp === 0 && RGB_CHANNELS.some(channel => channel in channels)))
+            ? report.temp
+            : undefined;
+    return { channels, sceneId, temp };
+}
+
+function colorModeChanged(previous, report) {
+    return (
+        (report.sceneId !== undefined && report.sceneId !== (previous.sceneId ?? 0)) ||
+        (report.temp !== undefined && report.temp !== (previous.temp ?? 0))
+    );
+}
+
+function mergePilotColor(previous, report) {
+    const sameMode = !colorModeChanged(previous, report);
+    return {
+        sceneId: report.sceneId ?? (sameMode ? previous.sceneId : undefined),
+        temp: report.temp ?? (sameMode ? previous.temp : undefined),
+        channels: { ...(sameMode ? previous.channels : {}), ...report.channels },
+    };
+}
+
 class Signifylights extends utils.Adapter {
     /**
      * @param {Partial<utils.AdapterOptions>} [options={}]
@@ -97,14 +142,9 @@ class Signifylights extends utils.Adapter {
         /* eslint-disable jsdoc/check-tag-names -- checkJs needs the entry types of these maps. */
         /** @type {Map<string, SignedWriteQueue>} */
         this.signedWrites = new Map();
-        /** @type {Map<string, {r?: number, g?: number, b?: number}>} */
-        this.reportedRGB = new Map();
         /** @type {Map<string, SignedColor>} */
         this.signedColors = new Map();
-        /** @type {Map<string, ioBroker.Timeout>} */
-        this.signedReadbackTimers = new Map();
         /* eslint-enable jsdoc/check-tag-names */
-        this.signedReadbackNeeded = new Map();
         this.stopping = false;
         this.ipmap = {};
         this.maxAttempt = 10;
@@ -203,10 +243,8 @@ class Signifylights extends utils.Adapter {
         }
         if (method === 'syncPilot' && msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)) {
             if (objid in this.MESSAGEQUEUE) {
-                if (signedDevice && performance.now() >= this.WIZ__SIGNED_COLOR(objid).ignorePushUntil) {
-                    this.WIZ__OBSERVE_SIGNED_COLOR(objid, msg.params);
-                }
-                this.WIZ__UPDATE_STATES(objid, msg.params);
+                const report = signedDevice ? this.WIZ__SIGNED_PILOT_REPORT(objid, msg.params, true, true) : msg.params;
+                this.WIZ__UPDATE_STATES(objid, report);
                 const message = Buffer.from(JSON.stringify({ method: 'syncPilot', result: { mac: this.MAC } }));
                 const onSend = err => {
                     if (err) {
@@ -293,25 +331,21 @@ class Signifylights extends utils.Adapter {
             this.log.warn(`UDP ${source} ${method}: invalid result; pending request retained`);
             return;
         }
-        if (signedDevice && method === 'getPilot' && !rejected) {
-            const { revision } = this.WIZ__SIGNED_COLOR(objid);
-            if (matches.every(([, data]) => data.colorRevision === revision)) {
-                this.WIZ__OBSERVE_SIGNED_COLOR(objid, msg.result);
-            } else {
-                const readback = matches.find(([, data]) => data.readbackAddress)?.[1];
-                if (readback?.colorRevision === revision && !this.signedReadbackNeeded.has(objid)) {
-                    // This snapshot could have answered a poll sent before the write.
-                    this.signedReadbackNeeded.set(objid, readback.readbackAddress);
-                }
+        const signedSnapshot = signedDevice && method === 'getPilot' && !rejected;
+        const color = signedSnapshot ? this.WIZ__SIGNED_COLOR(objid) : undefined;
+        const isCurrent = data => data.colorRevision === color?.revision && data.colorSentAt >= (color?.readAfter ?? 0);
+        const fresh = signedSnapshot && matches.every(([, data]) => isCurrent(data));
+        const result = signedSnapshot ? this.WIZ__SIGNED_PILOT_REPORT(objid, msg.result, fresh) : msg.result;
+        for (const [queueID, data] of matches) {
+            // An ID-less snapshot could have answered an older poll. Keep a fresh targeted read pending.
+            if (!signedSnapshot || fresh || !data.readback || !isCurrent(data)) {
+                this.WIZ__REMOVE_MESSAGE(objid, queueID, fresh);
             }
-        }
-        for (const [queueID] of matches) {
-            this.WIZ__REMOVE_MESSAGE(objid, queueID);
         }
         if (rejected) {
             this.log.warn(`UDP ${source} ${method}${detail}; retries stopped`);
         } else if (['getPilot', 'getSystemConfig'].includes(method)) {
-            this.WIZ__UPDATE_STATES(objid, msg.result);
+            this.WIZ__UPDATE_STATES(objid, result);
         } else if (method === 'registration') {
             this.WIZ__UPDATE_STATES(objid, { ip: client.address });
         }
@@ -379,8 +413,7 @@ class Signifylights extends utils.Adapter {
             } else {
                 this.WIZ__SIGNED_COLOR(ip).revision++;
             }
-            this.signedReadbackNeeded.set(ip, write.address);
-            this.WIZ__SCHEDULE_SIGNED_READBACK(ip);
+            this.WIZ__REQUEST_SIGNED_READBACK(ip);
         }
         this.WIZ__FINISH_SIGNED_WRITE(ip, queue, write.attempt > 1);
     }
@@ -395,26 +428,6 @@ class Signifylights extends utils.Adapter {
         try {
             const deviceId = ip.replace(/\./g, '_');
             const convert = AllDeviceAttributes.conv_wiz_iob;
-
-            if (this.WIZ__USES_SIGNING(ip)) {
-                const rgb = this.reportedRGB.get(ip) || {};
-                let reportedColor = false;
-                for (const channel of ['r', 'g', 'b']) {
-                    const value = result[channel];
-                    if (isColorChannel(value)) {
-                        rgb[channel] = value;
-                        reportedColor = true;
-                    } else {
-                        delete result[channel];
-                    }
-                }
-                if (reportedColor) {
-                    this.reportedRGB.set(ip, rgb);
-                    if (rgb.r !== undefined && rgb.g !== undefined && rgb.b !== undefined) {
-                        result = { ...result, ...colorViews(rgb.r, rgb.g, rgb.b) };
-                    }
-                }
-            }
 
             result.ip = ip;
             if (!('online' in result)) {
@@ -451,79 +464,181 @@ class Signifylights extends utils.Adapter {
     WIZ__SIGNED_COLOR(ip) {
         let color = this.signedColors.get(ip);
         if (!color) {
-            color = { channels: {}, revision: 0, ignorePushUntil: 0 };
+            color = { observed: { channels: {} }, revision: 0, guardUntil: 0, readAfter: 0 };
             this.signedColors.set(ip, color);
         }
         return color;
     }
 
-    WIZ__OBSERVE_SIGNED_COLOR(ip, report) {
+    WIZ__SIGNED_PILOT_REPORT(ip, report, fresh, pushed = false) {
         const color = this.WIZ__SIGNED_COLOR(ip);
-        const sceneId = Number.isInteger(report.sceneId) && report.sceneId >= 0 ? report.sceneId : color.sceneId;
-        const temperature = Number.isInteger(report.temp) && report.temp >= 0 ? report.temp : color.temperature;
-        if (
-            (color.sceneId !== undefined && sceneId !== color.sceneId) ||
-            (color.temperature !== undefined && temperature !== color.temperature) ||
-            sceneId > 0 ||
-            temperature > 0
-        ) {
-            color.channels = {};
+        const snapshot = pilotColor(report);
+        const entries = Object.entries(snapshot.channels);
+        const result = { ...report };
+        for (const field of COLOR_FIELDS) {
+            delete result[field];
         }
-        color.sceneId = sceneId;
-        color.temperature = temperature;
-        for (const channel of PILOT_CHANNELS) {
-            if (isColorChannel(report[channel])) {
-                color.channels[channel] = report[channel];
+        if (!fresh) {
+            return result;
+        }
+
+        const baseline = color.intent || color.observed;
+        const modeChanged = colorModeChanged(baseline, snapshot);
+        if (
+            pushed &&
+            performance.now() < color.guardUntil &&
+            (modeChanged || entries.some(([channel, value]) => baseline.channels[channel] !== value))
+        ) {
+            // The push could be a delayed pre-write report or a new external change. Reconcile after the guard.
+            color.readAfter = color.guardUntil;
+            color.reconciling = true;
+            void this.WIZ__REQUEST_SIGNED_READBACK(ip);
+            return result;
+        }
+        if (
+            color.reconciling &&
+            (!pushed ||
+                (performance.now() >= color.guardUntil &&
+                    (entries.length || snapshot.sceneId !== undefined || snapshot.temp !== undefined)))
+        ) {
+            // Rebuild from the new observation. A partial reply cannot vouch for the previous color.
+            color.observed = { channels: {} };
+            color.intent = undefined;
+            color.reconciling = false;
+            if (pushed) {
+                color.readAfter = performance.now();
             }
         }
+        color.observed = mergePilotColor(color.observed, snapshot);
+        if (color.intent) {
+            const contradictsIntent = entries.some(
+                ([channel, value]) => channel in baseline.channels && baseline.channels[channel] !== value,
+            );
+            color.intent = modeChanged || contradictsIntent ? undefined : mergePilotColor(color.intent, snapshot);
+        }
+        Object.assign(result, snapshot.channels);
+        if (snapshot.sceneId !== undefined) {
+            result.sceneId = snapshot.sceneId;
+        }
+        if (snapshot.temp !== undefined) {
+            result.temp = snapshot.temp;
+        }
+        const { r, g, b } = color.observed.channels;
+        if (RGB_CHANNELS.some(channel => channel in snapshot.channels) && [r, g, b].every(isColorChannel)) {
+            Object.assign(result, colorViews(r, g, b));
+        }
+        return result;
     }
 
-    WIZ__SET_SIGNED_COLOR(ip, params = {}) {
+    WIZ__SET_SIGNED_COLOR(ip, params) {
         const color = this.WIZ__SIGNED_COLOR(ip);
-        color.channels = {};
-        color.sceneId = undefined;
-        color.temperature = undefined;
+        color.observed = { channels: {} };
+        color.intent = params ? pilotColor(params) : undefined;
         color.revision++;
-        // An unsolicited status report may have been emitted before the write took effect.
-        color.ignorePushUntil = performance.now() + SIGNED_REPLY_DRAIN;
-        this.WIZ__OBSERVE_SIGNED_COLOR(ip, params);
+        // Unsolicited status may have been emitted before the write took effect.
+        color.guardUntil = performance.now() + SIGNED_REPLY_DRAIN;
+        color.readAfter = 0;
+        color.reconciling = false;
     }
 
-    WIZ__SCHEDULE_SIGNED_READBACK(ip) {
-        const queue = this.MESSAGEQUEUE[ip];
-        if (
-            this.stopping ||
-            !queue ||
-            !this.signedReadbackNeeded.has(ip) ||
-            this.signedReadbackTimers.has(ip) ||
-            Object.values(queue).some(data => data.readbackAddress)
-        ) {
+    WIZ__REQUEST_SIGNED_READBACK(ip, delay = SIGNED_READBACK_DELAY) {
+        if (this.stopping || !this.MESSAGEQUEUE[ip]) {
+            return Promise.resolve();
+        }
+        const color = this.WIZ__SIGNED_COLOR(ip);
+        const { readback } = color;
+        if (readback?.revision === color.revision && (readback.startedAt ?? -Infinity) >= color.readAfter) {
+            return readback.promise;
+        }
+
+        const readyAt = performance.now() + delay;
+        if (!color.pendingReadback) {
+            const { promise, resolve } = Promise.withResolvers();
+            color.pendingReadback = { promise, resolve: () => resolve(undefined), readyAt };
+        }
+        color.pendingReadback.readyAt = Math.min(color.pendingReadback.readyAt, readyAt);
+        const pending = color.pendingReadback.promise;
+        this.WIZ__SCHEDULE_SIGNED_READBACK(ip, color);
+        return pending;
+    }
+
+    /**
+     * @param {string} ip Configured device address
+     * @param {SignedColor} color Device color and readback state
+     */
+    WIZ__SCHEDULE_SIGNED_READBACK(ip, color) {
+        const pending = color.pendingReadback;
+        if (this.stopping || !pending || color.readback) {
             return;
         }
-        const timer = this.setTimeout(() => {
-            this.signedReadbackTimers.delete(ip);
-            const address = this.signedReadbackNeeded.get(ip);
-            if (this.signedReadbackNeeded.delete(ip)) {
-                this.WIZ__QUEUE_MESSAGE('getPilot', 0, {}, ip, 38899, address);
+        const readAt = Math.max(pending.readyAt, color.readAfter);
+        if (color.readTimer && color.readAt === readAt) {
+            return;
+        }
+        this.clearTimeout(color.readTimer);
+        color.readAt = readAt;
+        const start = () => {
+            if (this.stopping || color.pendingReadback !== pending || color.readAt !== readAt) {
+                return;
             }
-        }, SIGNED_READBACK_DELAY);
-        if (timer) {
-            this.signedReadbackTimers.set(ip, timer);
+            color.readTimer = undefined;
+            color.pendingReadback = undefined;
+            color.readback = pending;
+            pending.revision = color.revision;
+            pending.startedAt = performance.now();
+            pending.id = this.WIZ__QUEUE_MESSAGE('getPilot', 0, {}, ip, 38899, true);
+            pending.deadline = this.setTimeout(() => this.WIZ__REMOVE_MESSAGE(ip, pending.id), SIGNED_READBACK_TIMEOUT);
+            if (!pending.id || !pending.deadline) {
+                this.WIZ__REMOVE_MESSAGE(ip, pending.id);
+            }
+        };
+        const delay = Math.ceil(readAt - performance.now());
+        if (delay > 0) {
+            color.readTimer = this.setTimeout(start, delay);
+            if (!color.readTimer) {
+                color.pendingReadback = undefined;
+                pending.resolve();
+            }
+        } else {
+            start();
         }
     }
 
-    WIZ__REMOVE_MESSAGE(ip, queueID) {
+    WIZ__REMOVE_MESSAGE(ip, queueID, fresh = false) {
         const queue = this.MESSAGEQUEUE[ip];
-        const readback = queue?.[queueID]?.readbackAddress;
-        if (queue) {
+        if (queue && queueID !== undefined) {
             delete queue[queueID];
         }
-        if (readback) {
-            this.WIZ__SCHEDULE_SIGNED_READBACK(ip);
+        const color = this.signedColors.get(ip);
+        const readback = color?.readback;
+        if (!color || !readback || readback.id !== queueID) {
+            return;
         }
+        this.clearTimeout(readback.deadline);
+        color.readback = undefined;
+        if (
+            !fresh &&
+            color.reconciling &&
+            readback.revision === color.revision &&
+            (readback.startedAt ?? -Infinity) >= color.readAfter &&
+            !color.pendingReadback
+        ) {
+            // Do not compose another write from a color that could not be reconciled.
+            color.observed = { channels: {} };
+            color.intent = undefined;
+            color.reconciling = false;
+            this.log.warn(`UDP ${ip}:38899 getPilot: could not reconcile signed device color`);
+        }
+        const obsolete = readback.revision !== color.revision || (readback.startedAt ?? -Infinity) < color.readAfter;
+        if (obsolete && color.pendingReadback) {
+            void color.pendingReadback.promise.then(readback.resolve);
+        } else {
+            readback.resolve();
+        }
+        this.WIZ__SCHEDULE_SIGNED_READBACK(ip, color);
     }
 
-    WIZ__QUEUE_MESSAGE(method, id, params, ip, port, readbackAddress = '') {
+    WIZ__QUEUE_MESSAGE(method, id, params, ip, port, readback = false) {
         if (this.stopping) {
             return;
         }
@@ -536,7 +651,7 @@ class Signifylights extends utils.Adapter {
             endpointReceived: false,
             sendFailed: false,
             idlessBlocked: false,
-            readbackAddress,
+            readback,
             message: {
                 method: method,
                 id: id,
@@ -547,7 +662,8 @@ class Signifylights extends utils.Adapter {
 
         try {
             this.MESSAGEQUEUE[ip][queueID] = data;
-            this.WIZ__SEND_MESSAGE(ip, queueID, this);
+            void this.WIZ__SEND_MESSAGE(ip, queueID, this);
+            return queueID;
         } catch (e) {
             this.log.warn(`MSG QUEUE: IP: ${ip}Error: ${e}`);
         }
@@ -557,8 +673,9 @@ class Signifylights extends utils.Adapter {
         if (that.stopping || !that.MESSAGEQUEUE[ip]?.[queueID]) {
             return;
         }
-        const realip = that.MESSAGEQUEUE[ip][queueID].readbackAddress || (await that.getIP(ip));
-        if (that.stopping) {
+        const request = that.MESSAGEQUEUE[ip][queueID];
+        const realip = (request.readback && that.ipmap[ip]) || (await that.getIP(ip).catch(() => undefined));
+        if (that.stopping || that.MESSAGEQUEUE[ip]?.[queueID] !== request) {
             return;
         }
         if (!realip) {
@@ -567,7 +684,7 @@ class Signifylights extends utils.Adapter {
             return;
         }
         const pending = that.MESSAGEQUEUE[ip]?.[queueID];
-        const maxAttempt = pending?.readbackAddress ? 2 : that.maxAttempt;
+        const maxAttempt = pending?.readback ? 2 : that.maxAttempt;
         if (
             ip in that.MESSAGEQUEUE &&
             queueID in that.MESSAGEQUEUE[ip] &&
@@ -580,6 +697,7 @@ class Signifylights extends utils.Adapter {
             if (pending.attempt === 1 && pending.message.method === 'getPilot' && that.WIZ__USES_SIGNING(ip)) {
                 // A late reply to an earlier attempt still belongs to the revision first queried.
                 pending.colorRevision = that.WIZ__SIGNED_COLOR(ip).revision;
+                pending.colorSentAt = performance.now();
             }
 
             that.log.debug(
@@ -624,7 +742,7 @@ class Signifylights extends utils.Adapter {
                     : 'no reply received';
             that.log.warn(`UDP ${realip}:${data.port} ${data.message.method}: retries exhausted; ${reason}`);
             that.WIZ__REMOVE_MESSAGE(ip, queueID);
-            if (!data.endpointReceived && !data.readbackAddress) {
+            if (!data.endpointReceived && !data.readback) {
                 that.WIZ__UPDATE_STATES(ip, { online: false });
             }
         }
@@ -702,33 +820,63 @@ class Signifylights extends utils.Adapter {
             return;
         }
         queue.active = write;
-        void this.WIZ__SEND_SIGNED_WRITE(ip, queue, write);
+        if (typeof write.params === 'function') {
+            void this.WIZ__PREPARE_SIGNED_WRITE(ip, queue, write, write.params);
+        } else {
+            void this.WIZ__SEND_SIGNED_WRITE(ip, queue, write, write.params);
+        }
+    }
+
+    async WIZ__PREPARE_SIGNED_WRITE(ip, queue, write, prepare) {
+        let params;
+        try {
+            params = await prepare();
+        } catch {
+            if (!this.stopping) {
+                this.log.warn(`UDP ${ip}:38899 setPilot: could not prepare signed command`);
+            }
+        }
+        if (this.stopping || queue.active !== write) {
+            return;
+        }
+        this.clearTimeout(write.timer);
+        write.timer = undefined;
+        if (!params || performance.now() >= write.expiresAt) {
+            if (params) {
+                this.log.warn(`UDP ${ip}:38899 setPilot: expired signed command was not sent`);
+            }
+            this.WIZ__FINISH_SIGNED_WRITE(ip, queue, false);
+            return;
+        }
+        void this.WIZ__SEND_SIGNED_WRITE(ip, queue, write, params);
     }
 
     /**
      * @param {string} ip Configured device address
      * @param {SignedWriteQueue} queue Device write queue
      * @param {SignedWrite} write Active command
+     * @param {Record<string, unknown>} params Payload prepared for this command
      */
-    async WIZ__SEND_SIGNED_WRITE(ip, queue, write) {
+    async WIZ__SEND_SIGNED_WRITE(ip, queue, write, params) {
         const attempt = ++write.attempt;
         const isCurrent = () => !this.stopping && queue.active === write && write.attempt === attempt;
         const source = `${ip}:38899`;
         try {
-            // Bound the attempt even when address lookup or command preparation stalls.
+            // Bound the attempt even when address lookup stalls.
             write.timer = this.setTimeout(() => {
                 if (!isCurrent()) {
                     return;
                 }
                 write.timer = undefined;
                 if (attempt < this.maxAttempt) {
-                    void this.WIZ__SEND_SIGNED_WRITE(ip, queue, write);
+                    void this.WIZ__SEND_SIGNED_WRITE(ip, queue, write, params);
                 } else {
                     this.log.warn(`UDP ${source} setPilot: retries exhausted without a matching authenticated reply`);
                     if (write.firstSentAt !== undefined) {
                         if (changesColor(write.kind)) {
                             // The bulb may have applied the write even though no reply was verified.
                             this.WIZ__SET_SIGNED_COLOR(ip);
+                            void this.WIZ__REQUEST_SIGNED_READBACK(ip);
                         }
                         if (!write.endpointReceived) {
                             this.WIZ__UPDATE_STATES(ip, { online: false });
@@ -742,28 +890,12 @@ class Signifylights extends utils.Adapter {
                 return;
             }
 
-            // Instantiate only at the head of the queue, once even if DNS or preparation stalls.
-            write.prepared ??= Promise.resolve()
-                .then(() => {
-                    if (this.stopping) {
-                        return null;
-                    }
-                    return typeof write.params === 'function' ? write.params() : write.params;
-                })
-                .catch(() => {
-                    if (!this.stopping) {
-                        this.log.warn(`UDP ${source} setPilot: could not prepare signed command`);
-                    }
-                    return null;
-                });
-            const [realip, params] = await Promise.all([this.getIP(ip), write.prepared]);
+            const realip = await this.getIP(ip);
             if (!isCurrent()) {
                 return;
             }
-            if (!params || (write.firstSentAt === undefined && performance.now() >= write.expiresAt)) {
-                if (params) {
-                    this.log.warn(`UDP ${source} setPilot: expired signed command was not sent`);
-                }
+            if (write.firstSentAt === undefined && performance.now() >= write.expiresAt) {
+                this.log.warn(`UDP ${source} setPilot: expired signed command was not sent`);
                 this.WIZ__FINISH_SIGNED_WRITE(ip, queue, false);
                 return;
             }
@@ -893,6 +1025,35 @@ class Signifylights extends utils.Adapter {
         this.WIZ__SETPILOT(client_ip, { temp: state }, 'temperature');
     }
 
+    async WIZ__REQUIRE_SIGNED_CHANNELS(ip, required) {
+        const color = this.WIZ__SIGNED_COLOR(ip);
+        const available = () => {
+            const channels = (color.intent || color.observed).channels;
+            const reconciling = color.reconciling && performance.now() >= color.readAfter;
+            return !reconciling && required.every(channel => isColorChannel(channels[channel])) ? channels : undefined;
+        };
+        const known = available();
+        if (known) {
+            return known;
+        }
+        const write = this.signedWrites.get(ip)?.active;
+        if (!write || this.stopping) {
+            return;
+        }
+        const budget = Math.min(SIGNED_COLOR_WAIT, Math.ceil(write.expiresAt - performance.now()));
+        if (budget <= 0) {
+            return;
+        }
+        const timeout = Promise.withResolvers();
+        write.timer = this.setTimeout(() => timeout.resolve(undefined), budget);
+        if (write.timer) {
+            await Promise.race([this.WIZ__REQUEST_SIGNED_READBACK(ip, 0), timeout.promise]);
+        }
+        if (!this.stopping) {
+            return available();
+        }
+    }
+
     /**
      * @param {string} client_ip Configured device address
      * @param {string} [changedChannel] Color channel that triggered the write
@@ -902,21 +1063,22 @@ class Signifylights extends utils.Adapter {
         if (this.WIZ__USES_SIGNING(client_ip)) {
             this.WIZ__SETPILOT(
                 client_ip,
-                () => {
+                async () => {
                     if (!changedChannel || !PILOT_CHANNELS.includes(changedChannel) || !isColorChannel(changedValue)) {
                         this.log.warn(`Cannot set color channel for ${client_ip}: missing or invalid channel value`);
                         return null;
                     }
-                    const channels = { ...this.WIZ__SIGNED_COLOR(client_ip).channels, [changedChannel]: changedValue };
-                    const completeRGB = ['r', 'g', 'b'].every(channel => isColorChannel(channels[channel]));
-                    const requiredKnown =
+                    const required =
                         changedChannel === 'w' || changedChannel === 'c'
-                            ? isColorChannel(channels[changedChannel === 'w' ? 'c' : 'w'])
-                            : completeRGB;
-                    if (!requiredKnown) {
+                            ? [changedChannel === 'w' ? 'c' : 'w']
+                            : RGB_CHANNELS.filter(channel => channel !== changedChannel);
+                    const known = await this.WIZ__REQUIRE_SIGNED_CHANNELS(client_ip, required);
+                    if (!known) {
                         this.log.warn(`Cannot set color channel for ${client_ip}: companion channels are unknown`);
                         return null;
                     }
+                    const channels = { ...known, [changedChannel]: changedValue };
+                    const completeRGB = RGB_CHANNELS.every(channel => isColorChannel(channels[channel]));
                     const params = {};
                     for (const channel of PILOT_CHANNELS) {
                         if ((completeRGB || channel === 'w' || channel === 'c') && isColorChannel(channels[channel])) {
@@ -997,8 +1159,9 @@ class Signifylights extends utils.Adapter {
     }
 
     async WIZ__GET_HUE_RGB(client_ip, hue, signed) {
+        const awaitedChannels = signed ? await this.WIZ__REQUIRE_SIGNED_CHANNELS(client_ip, RGB_CHANNELS) : undefined;
         const rgb = signed
-            ? ['r', 'g', 'b'].map(channel => this.WIZ__SIGNED_COLOR(client_ip).channels[channel])
+            ? RGB_CHANNELS.map(channel => (awaitedChannels || {})[channel])
             : (await Promise.all(['led.r', 'led.g', 'led.b'].map(key => this.WIZ__GET_IOB_STATE(client_ip, key)))).map(
                   state => state?.val,
               );
@@ -1099,13 +1262,13 @@ class Signifylights extends utils.Adapter {
                 this.clearTimeout(queue.drain);
             }
             this.signedWrites.clear();
-            for (const timer of this.signedReadbackTimers.values()) {
-                this.clearTimeout(timer);
+            for (const color of this.signedColors.values()) {
+                this.clearTimeout(color.readTimer);
+                this.clearTimeout(color.readback?.deadline);
+                color.pendingReadback?.resolve();
+                color.readback?.resolve();
             }
-            this.signedReadbackTimers.clear();
-            this.signedReadbackNeeded.clear();
             this.signedColors.clear();
-            this.reportedRGB.clear();
             for (const i in this.SOCKETS) {
                 this.SOCKETS[i].close();
                 this.ISONLINE[i] = false;
@@ -1195,7 +1358,7 @@ class Signifylights extends utils.Adapter {
         try {
             const deviceId = ip.replace(/\./g, '_');
             this.MESSAGEQUEUE[ip] = Object.fromEntries(
-                Object.entries(this.MESSAGEQUEUE[ip] || {}).filter(([, data]) => data.readbackAddress),
+                Object.entries(this.MESSAGEQUEUE[ip] || {}).filter(([, data]) => data.readback),
             );
             this.log.debug(`-> CREATE Device: ${deviceId}`);
 
