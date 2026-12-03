@@ -33,9 +33,13 @@ For devices that require signed UDP writes, configure the signing key for their 
 
 Existing devices and rows set to **Unsigned** use legacy writes. For a second WiZ home, use the second password field and select **WiZ home 2** for its devices. Each device address should appear once. Both keys use ioBroker's encrypted and protected native settings. The device table stores only the home selection. For more than two homes, use additional instances on separate hosts or bind each instance to a distinct local IPv4 address. Every instance binds UDP ports 38899 and 38900, and a wildcard bind (`0.0.0.0`) conflicts with other instances on the same host.
 
-Signing applies to `setPilot`. Reads and registration use their existing UDP format. A device assigned to a home requires that home's valid key, and a rejection never triggers an unsigned retry. Check the home assignment, key and host clock if a signed write is rejected with `-32602` or `-32605`. [pywizlight signing reference](https://github.com/sbidy/pywizlight/pull/216) · [Firmware and error details](https://github.com/sbidy/pywizlight/issues/213)
+Signing applies to `setPilot`. Reads and registration use their existing UDP format. Each send attempt generates a fresh signature. A signed write completes only when the adapter verifies the HMAC over the reply's compact `result` or `error` object. An authenticated rejection stops retries. If the home key is wrong, even the bulb's rejection may fail verification. Check the selected home, key, firmware and host clock when diagnosing timeouts or rejections. Retries always use signing. [pywizlight signing reference](https://github.com/sbidy/pywizlight/pull/216) · [Firmware and reply format](https://github.com/sbidy/pywizlight/issues/213)
 
-Signed writes omit the request ID and run in order per device, with at most 16 outstanding writes including the active write. If the queue is full, the adapter logs and drops the incoming command. A queued write waits for the active write to complete or exhaust its retries. Each send attempt calculates a fresh signature from the current host time.
+Signed writes omit the request ID and run one at a time per device. After retries or exhaustion of a write that sent a datagram, the adapter waits one second before sending the next write so delayed replies can drain. It discards authenticated replies whose bulb timestamp is more than five seconds older than the command's first send. This allows for clock skew and the timestamp's one-second resolution. A delayed reply that arrives after the drain and falls within the accepted timestamp range can still match a later write.
+
+The queue holds up to 16 commands per device, including the active write. A pending slider update can replace the adjacent pending update for the same control. Scene and power commands preserve their place in the sequence. At capacity, only a new command that can replace the last pending update is accepted. If the oldest waiting command reaches 10 seconds, the adapter discards the waiting backlog so later commands do not run without their prerequisites.
+
+For signed devices, the adapter updates lamp state from existing device reports and derives RGB, HSV, HSL, hex and hue from reported color channels. A successful signed write can confirm reachability. Color and scene state reflect what the device reports after the write.
 
 ## UDP response diagnostics
 
@@ -55,8 +59,8 @@ complete a request.
 A successful getPilot snapshot can satisfy all equivalent pending ID `0` polls
 and updates the read states once. An id-less snapshot leaves any nonzero-ID polls
 pending when wildcard polls are present. Rejections still require a unique match.
-Sequential id-less requests and rapid polling have no cooldown, including after
-rejections or retry exhaustion. Delayed or duplicated id-less UDP replies cannot
+Sequential legacy ID-less requests and rapid polling have no cooldown, including
+after rejections or retry exhaustion. Delayed or duplicated ID-less UDP replies cannot
 be distinguished from fresh replies to a later request with identical metadata;
 this inherent limitation also applies after retries and adapter restarts.
 
