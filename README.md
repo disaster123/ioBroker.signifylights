@@ -37,9 +37,13 @@ Signing applies to `setPilot`. Reads and registration use their existing UDP for
 
 Signed writes omit the request ID and run one at a time per device. After retries or exhaustion of a write that sent a datagram, the adapter waits one second before sending the next write so delayed replies can drain. It discards authenticated replies whose bulb timestamp is more than five seconds older than the command's first send. This allows for clock skew and the timestamp's one-second resolution. A delayed reply that arrives after the drain and falls within the accepted timestamp range can still match a later write.
 
-The queue holds up to 16 commands per device, including the active write. A pending slider update can replace the adjacent pending update for the same control. Scene and power commands preserve their place in the sequence. At capacity, only a new command that can replace the last pending update is accepted. If the oldest waiting command reaches 10 seconds, the adapter discards the waiting backlog so later commands do not run without their prerequisites.
+The queue holds up to 16 commands per device, including the active write. A pending slider update can replace the adjacent pending update for the same control. Waiting commands expire individually after 10 seconds. A dependent command is skipped if its preceding color or scene command failed or expired. At capacity, a new power-off command can displace the last waiting command. The active write keeps its position.
 
-For signed devices, the adapter updates lamp state from existing device reports and derives RGB, HSV, HSL, hex and hue from reported color channels. A successful signed write can confirm reachability. Color and scene state reflect what the device reports after the write.
+Hue and individual-channel commands prepare their payload when they reach the front of the signed queue. They use color values from device reports and authenticated successful commands, with the same payload on retries. Scene changes and color temperature writes clear the previous color context. A dependent color command is skipped if the required channels are unknown. Older requests and recently queued status reports can carry the previous color, so the adapter filters those reports when composing the next command. Device reports still drive the displayed lamp state and derived color views.
+
+After an authenticated success, the adapter schedules an unsigned `getPilot` readback even when polling and registration are disabled. The readback runs alongside writes and regular polling, with at most one outstanding per device. Several successes close together can share a readback. A missing readback leaves the lamp attributes at their last reported values until a later report.
+
+An authenticated success or rejection confirms that the lamp is online. If a signed command was sent and retries run out, the adapter marks the lamp offline only when it received no traffic from that device on either WiZ port during the command. An invalid signature is reachability evidence only and cannot complete the write.
 
 ## UDP response diagnostics
 

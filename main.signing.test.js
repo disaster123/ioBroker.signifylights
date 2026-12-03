@@ -26,6 +26,7 @@ function fixture(config = {}) {
     const logs = [];
     const sends = [];
     const timers = [];
+    const readbacks = [];
     const delays = [];
     const updates = [];
     const log = value => logs.push(value);
@@ -54,17 +55,21 @@ function fixture(config = {}) {
         },
     };
     adapter.setTimeout = (callback, delay) => {
-        timers.push(callback);
-        delays.push(delay);
-        return timers.length;
+        if (delay === 200) {
+            readbacks.push(callback);
+        } else {
+            timers.push(callback);
+            delays.push(delay);
+        }
+        return timers.length + readbacks.length;
     };
     adapter.clearTimeout = () => {};
     const updateStates = adapter.WIZ__UPDATE_STATES.bind(adapter);
     adapter.WIZ__UPDATE_STATES = (address, values) => updates.push({ address, ...values });
-    const receive = (reply, address = home1) => {
-        adapter.WIZ__RECEIVE_MESSAGE(Buffer.from(JSON.stringify(reply)), { address, port });
+    const receive = (reply, address = home1, sourcePort = port) => {
+        adapter.WIZ__RECEIVE_MESSAGE(Buffer.from(JSON.stringify(reply)), { address, port: sourcePort });
     };
-    return { adapter, logs, sends, timers, delays, updates, receive, updateStates };
+    return { adapter, logs, sends, timers, readbacks, delays, updates, receive, updateStates };
 }
 
 function signedWire(params, key = key1, sigTs = timestamp) {
@@ -91,8 +96,8 @@ describe('WiZ signed UDP writes', () => {
 
     afterEach(() => mock.restoreAll());
 
-    it('sends the pywizlight known-answer payload and accepts an ID-less success', async () => {
-        const f = fixture();
+    it('sends the pywizlight known-answer payload and reads state after an ID-less success without polling', async () => {
+        const f = fixture({ polling_intervall: 0, register_devices: false });
         f.adapter.WIZ__SET_STATE(home1, true);
         await flush();
         assert.deepEqual(f.sends, [
@@ -107,13 +112,29 @@ describe('WiZ signed UDP writes', () => {
         assert.equal(f.sends.length, 1);
         assert.deepEqual(f.updates, [{ address: home1, online: true }]);
         assert.ok(!f.logs.join().includes('vARMv4JpVsxYabcBovABd25ISBzYT8+71v0CUtpU1sg='));
+
+        f.adapter.WIZ__SET_DIMMING(home1, 25);
+        await flush();
+        f.receive(signedReply());
+        assert.equal(f.readbacks.length, 1);
+        f.readbacks[0]();
+        assert.deepEqual(f.sends.at(-1), { address: home1, wire: '{"method":"getPilot","id":0,"params":{}}' });
+
+        f.adapter.WIZ__SET_STATE(home1, false);
+        await flush();
+        f.receive(signedReply());
+        assert.equal(f.readbacks.length, 1);
+        assert.ok(f.updates.every(update => update.online === true));
+        f.receive({ method: 'getPilot', result: { state: true, dimming: 25 } });
+        assert.equal(f.readbacks.length, 2);
+        f.readbacks[1]();
+        f.receive({ method: 'getPilot', result: { state: false, dimming: 25 } });
+        assert.deepEqual(f.updates.at(-1), { address: home1, state: false, dimming: 25 });
     });
 
     it('signs the payloads from every setPilot command handler', async () => {
         const f = fixture();
         const rgb = { r: 255, g: 0, b: 0 };
-        const states = { 'led.r': 255, 'led.g': 0, 'led.b': 0, 'led.w': 7, 'led.c': 9 };
-        f.adapter.WIZ__GET_IOB_STATE = async (_address, id) => ({ val: states[id] });
         /** @type {[() => unknown, Record<string, number | boolean>[]][]} */
         const commands = [
             [() => f.adapter.WIZ__SET_STATE(home1, false), [{ state: false }]],
@@ -121,11 +142,11 @@ describe('WiZ signed UDP writes', () => {
             [() => f.adapter.WIZ__SET_COLORTEMP(home1, 2700), [{ temp: 2700 }]],
             [() => f.adapter.WIZ__SET_SCENE(home1, 7), [{ sceneid: 7 }]],
             [() => f.adapter.WIZ__SET_SPEED(home1, 100), [{ speed: 100 }]],
+            [() => f.adapter.WIZ__SET_COLOR_RGB(home1, [255, 0, 0]), [rgb]],
             [
                 () => f.adapter.onStateChange('signifylights.0.192_0_2_1.led.r', { val: 254, ack: false }),
-                [{ ...rgb, r: 254, w: 7, c: 9 }],
+                [{ ...rgb, r: 254 }],
             ],
-            [() => f.adapter.WIZ__SET_COLOR_RGB(home1, [255, 0, 0]), [rgb]],
             [() => f.adapter.WIZ__SET_COLOR_HEX(home1, '#ff0000'), [rgb]],
             [() => f.adapter.WIZ__SET_COLOR_HSL(home1, [0, 100, 50]), [rgb]],
             [() => f.adapter.WIZ__SET_COLOR_HSV(home1, [0, 100, 100]), [rgb]],
@@ -141,6 +162,46 @@ describe('WiZ signed UDP writes', () => {
                 f.receive(signedReply());
             }
         }
+
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.sends.length = 0;
+        f.adapter.WIZ__SET_COLOR_RGB(home1, [204, 102, 51]);
+        f.adapter.WIZ__SET_COLOR_HUE(home1, 240);
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.g', { val: 100, ack: false });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.b', { val: 220, ack: false });
+        await flush();
+        assert.deepEqual(f.sends.map(({ wire }) => wire), [signedWire({ r: 204, g: 102, b: 51 })]);
+        f.receive(signedReply());
+        f.receive({ method: 'getPilot', result: { ...rgb, sceneId: 7 } });
+        f.receive({ method: 'syncPilot', params: { ...rgb, sceneId: 7 } });
+        await flush();
+        const hue = { r: 51, g: 51, b: 204 };
+        assert.equal(f.sends.at(-1).wire, signedWire(hue));
+        const retryHue = f.timers.at(-1);
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: rgb });
+        retryHue();
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire(hue));
+        f.receive(signedReply());
+        f.timers.at(-1)();
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ ...hue, g: 100 }));
+        f.receive(signedReply());
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ ...hue, g: 100, b: 220 }));
+        f.receive(signedReply());
+
+        f.adapter.WIZ__SET_COLORTEMP(home1, 2700);
+        f.adapter.WIZ__SET_COLOR_HUE(home1, 1);
+        await flush();
+        const colorTempCount = f.sends.length;
+        f.receive(signedReply());
+        await flush();
+        assert.equal(f.sends.length, colorTempCount);
+        assert.match(f.logs.join(), /current RGB color is missing/);
 
         const statesWritten = new Map();
         f.adapter.WIZ__UPDATE_STATES = f.updateStates;
@@ -173,18 +234,26 @@ describe('WiZ signed UDP writes', () => {
             f.timers[0]();
             await flush();
             assert.equal(f.sends.length, 2);
+            assert.deepEqual(f.updates, []);
             f.receive(rejected);
             f.timers[1]();
             await flush();
 
             assert.equal(f.sends.length, 2);
-            assert.deepEqual(f.updates, []);
+            assert.deepEqual(f.updates, [{ address: home1, online: true }]);
             const output = f.logs.join();
             assert.ok(output.includes(`rejected code=${code}`));
             assert.match(output, /WiZ home key, host clock.*retries stopped/);
             for (const secret of [key1, requestHmac, rejected.hmac, f.sends[0].wire]) {
                 assert.ok(!output.includes(secret));
             }
+            f.timers.at(-1)();
+            f.adapter.maxAttempt = 1;
+            f.adapter.WIZ__SET_STATE(home1, false);
+            await flush();
+            f.receive({ ...rejected, hmac: undefined });
+            f.timers.at(-1)();
+            assert.deepEqual(f.updates, [{ address: home1, online: true }]);
         });
     }
 
@@ -275,7 +344,7 @@ describe('WiZ signed UDP writes', () => {
         f.timers[1]();
         assert.match(f.logs.join(), /retries exhausted/);
         f.receive(signedReply());
-        assert.deepEqual(f.updates, []);
+        assert.deepEqual(f.updates, [{ address: home1, online: false }]);
         f.timers[2]();
         const expected = [{ dimming: 36 }, { sceneid: 7 }, { dimming: 56 }, { state: false }];
         for (const params of expected) {
@@ -292,15 +361,59 @@ describe('WiZ signed UDP writes', () => {
         f.adapter.WIZ__SET_DIMMING(home1, 50);
         f.adapter.WIZ__SET_DIMMING(home1, 55);
         assert.doesNotMatch(f.logs.join(), /queue full/);
+        now += 9000;
         f.adapter.WIZ__SET_STATE(home1, false);
-        assert.match(f.logs.join(), /queue full/);
+        assert.match(f.logs.join(), /queue full; replaced the last pending command with power off/);
         await flush();
         assert.equal(f.sends.length, 6);
-        now += 10_000;
+        // The active command is old, but the power-off request is still fresh.
+        now += 1000;
         f.receive(signedReply('result', { success: true }, timestamp + 10));
         await flush();
-        assert.equal(f.sends.length, 6);
+        assert.equal(f.sends.length, 7);
+        assert.equal(f.sends.at(-1).wire, signedWire({ state: false }, key1, timestamp + 10));
         assert.match(f.logs.join(), /expired signed commands/);
+        f.receive(signedReply('result', { success: true }, timestamp + 10));
+
+        f.adapter.WIZ__SET_STATE(home1, true);
+        f.adapter.WIZ__SET_SCENE(home1, 7);
+        f.adapter.WIZ__SET_DIMMING(home1, 30);
+        await flush();
+        now += 9500;
+        f.adapter.WIZ__SET_DIMMING(home1, 35);
+        f.adapter.WIZ__SET_SPEED(home1, 100);
+        f.adapter.WIZ__SET_STATE(home1, false);
+        now += 500;
+        f.receive(signedReply('result', { success: true }, timestamp + 20));
+        await flush();
+        assert.equal(f.sends.length, 9);
+        assert.equal(f.sends.at(-1).wire, signedWire({ dimming: 35 }, key1, timestamp + 20));
+        f.receive(signedReply('result', { success: true }, timestamp + 20));
+        await flush();
+        assert.equal(f.sends.length, 10);
+        assert.equal(f.sends.at(-1).wire, signedWire({ state: false }, key1, timestamp + 20));
+        assert.match(f.logs.join(), /prerequisite did not succeed/);
+
+        f.receive(signedReply('result', { success: true }, timestamp + 20));
+        f.adapter.WIZ__SET_SCENE(home1, 7);
+        f.adapter.WIZ__SET_SPEED(home1, 100);
+        await flush();
+        f.receive(signedReply('error', { code: -32602 }, timestamp + 20));
+        await flush();
+        assert.equal(f.sends.length, 11);
+
+        f.adapter.maxAttempt = 1;
+        f.adapter.WIZ__SET_STATE(home1, true);
+        await flush();
+        const timeOutWrite = f.timers.at(-1);
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        const timeOutPoll = f.timers.at(-1);
+        f.receive({ method: 'syncPilot', params: { state: true } }, home1, 38900);
+        timeOutWrite();
+        timeOutPoll();
+        await flush();
+        assert.deepEqual(f.updates.at(-1), { address: home1, state: true });
     });
 
     it('blocks only writes assigned to a missing or invalid key', async () => {
