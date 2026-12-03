@@ -41,7 +41,7 @@
 				}
 			});
 						
-			devices    = settings.devices    || [];
+			devices = (settings.devices || []).map(device => ({ signingHome: 'unsigned', ...device }));
 			onChange(false);
 			
 			values2table('devices', devices, onChange);
@@ -126,6 +126,16 @@
 					<label for="udpmac" class="translate">udp mac adress for auto update</label>
 				</div>
 			</div>
+			<div class="row">
+				<div class="col s12 m6 input-field">
+					<input type="password" class="value" id="udpSigningKey" autocomplete="new-password" />
+					<label for="udpSigningKey" class="translate">WiZ home 1 UDP signing key</label>
+				</div>
+				<div class="col s12 m6 input-field">
+					<input type="password" class="value" id="udpSigningKey2" autocomplete="new-password" />
+					<label for="udpSigningKey2" class="translate">WiZ home 2 UDP signing key</label>
+				</div>
+			</div>
 		</div>
 		<div id="tab-devices" class="col s12 page">
 				<div class="col s12 m12 l12" id="devices">
@@ -134,8 +144,9 @@
 						<table class="table-values">
 							<thead>
 							<tr>
-								<th data-name="name" style="width: 50%" class="translate">name</th>
-								<th data-name="ip" style="width: 30%" class="translate">ipaddress</th>
+								<th data-name="name" style="width: 35%" class="translate">name</th>
+								<th data-name="ip" style="width: 25%" class="translate">ipaddress</th>
+								<th data-name="signingHome" data-type="select" data-default="unsigned" data-options="unsigned/Unsigned;home1/WiZ home 1;home2/WiZ home 2" class="translate">UDP signing</th>
 								<th data-name="active" style="width: 70px" data-style="width: 70px" data-type="checkbox" class="translate">enabled</th>
 								<th data-buttons="delete up down" style="width: 120px"></th>
 							</tr>

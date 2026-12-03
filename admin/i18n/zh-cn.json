@@ -9,5 +9,11 @@
     "polling_intervall": "轮询间隔（秒）",
     "register_devices": "注册设备以进行自动更新",
     "settings": "适配器设置",
-    "signifylights adapter settings": "signifylights的适配器设置"
+    "signifylights adapter settings": "signifylights的适配器设置",
+    "UDP signing": "UDP 签名",
+    "Unsigned": "未签名",
+    "WiZ home 1": "WiZ 家庭 1",
+    "WiZ home 1 UDP signing key": "WiZ 家庭 1 – UDP 签名密钥",
+    "WiZ home 2": "WiZ 家庭 2",
+    "WiZ home 2 UDP signing key": "WiZ 家庭 2 – UDP 签名密钥"
 }

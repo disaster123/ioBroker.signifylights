@@ -9,5 +9,11 @@
     "polling_intervall": "intervallo di polling (sec)",
     "register_devices": "registrare i dispositivi per l'aggiornamento automatico",
     "settings": "Impostazioni dell'adattatore",
-    "signifylights adapter settings": "Impostazioni dell'adattatore per signifylights"
+    "signifylights adapter settings": "Impostazioni dell'adattatore per signifylights",
+    "UDP signing": "Firma UDP",
+    "Unsigned": "Senza firma",
+    "WiZ home 1": "Casa WiZ 1",
+    "WiZ home 1 UDP signing key": "Casa WiZ 1 – chiave di firma UDP",
+    "WiZ home 2": "Casa WiZ 2",
+    "WiZ home 2 UDP signing key": "Casa WiZ 2 – chiave di firma UDP"
 }

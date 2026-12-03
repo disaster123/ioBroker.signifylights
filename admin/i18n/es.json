@@ -9,5 +9,11 @@
     "polling_intervall": "intervalo de sondeo (seg)",
     "register_devices": "registrar dispositivos para actualización automática",
     "settings": "Configuración del adaptador",
-    "signifylights adapter settings": "Ajustes del adaptador para signifylights"
+    "signifylights adapter settings": "Ajustes del adaptador para signifylights",
+    "UDP signing": "Firma UDP",
+    "Unsigned": "Sin firma",
+    "WiZ home 1": "Hogar WiZ 1",
+    "WiZ home 1 UDP signing key": "Hogar WiZ 1 – clave de firma UDP",
+    "WiZ home 2": "Hogar WiZ 2",
+    "WiZ home 2 UDP signing key": "Hogar WiZ 2 – clave de firma UDP"
 }

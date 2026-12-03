@@ -7,7 +7,7 @@
 const utils = require('@iobroker/adapter-core');
 // const objectHelper = require('@apollon/iobroker-tools').objectHelper; // Common adapter utils
 // const EventEmitter = require('node:events').EventEmitter;
-const { randomUUID } = require('node:crypto');
+const { createHmac, randomUUID } = require('node:crypto');
 
 const ip = require('ip');
 // const os = require("node:os");
@@ -17,6 +17,8 @@ const AllDeviceAttributes = require('./lib/AllDeviceAttributes.js'); // Load att
 const ColorConv = require('./lib/colorconv.js'); // Load attribute library
 
 const dgram = require('node:dgram');
+
+const MAX_SIGNED_WRITES = 16;
 
 class Signifylights extends utils.Adapter {
     /**
@@ -91,7 +93,9 @@ class Signifylights extends utils.Adapter {
     WIZ__RECEIVE_MESSAGE(msg, client) {
         const objid = this.ipmap[client.address] || client.address;
         const queue = this.MESSAGEQUEUE[objid] || {};
-        const endpointCandidates = Object.entries(queue).filter(([, data]) => data.port === client.port);
+        const endpointCandidates = Object.entries(queue).filter(
+            ([, data]) => data.port === client.port && (!data.signingKey || data.attempt > 0),
+        );
         const source = `${client.address}:${client.port}`;
         if (!this.PORTS.includes(client.port) && endpointCandidates.length === 0) {
             this.log.warn(`UDP ${source}: unexpected source port; reply ignored`);
@@ -161,7 +165,11 @@ class Signifylights extends utils.Adapter {
                 (Object.hasOwn(msg, 'error')
                     ? 'Device error (untrusted message omitted)'
                     : 'Device reported success=false');
-            detail = `: rejected code=${code} ${description}`;
+            const signingHint =
+                (code === -32602 || code === -32605) && matches.some(([, data]) => data.signingKey)
+                    ? '; check the selected WiZ home key and host clock'
+                    : '';
+            detail = `: rejected code=${code} ${description}${signingHint}`;
         }
         // Successful legacy polls are equivalent read-only snapshots. One snapshot
         // can satisfy all pending ID=0 polls, but must never consume a nonzero ID
@@ -203,7 +211,7 @@ class Signifylights extends utils.Adapter {
             return;
         }
         for (const [queueID] of matches) {
-            delete queue[queueID];
+            this.WIZ__FINISH_MESSAGE(objid, queueID);
         }
         if (rejected) {
             this.log.warn(`UDP ${source} ${method}${detail}; retries stopped`);
@@ -251,7 +259,25 @@ class Signifylights extends utils.Adapter {
         }
     }
 
-    WIZ__QUEUE_MESSAGE(method, id, params, ip, port) {
+    /**
+     * @param method WiZ command to send
+     * @param id Request ID, omitted for signed writes
+     * @param params Command parameters
+     * @param ip Device address
+     * @param port Destination UDP port
+     * @param {Buffer | null} [signingKey] Decoded WiZ home key for signed writes
+     */
+    WIZ__QUEUE_MESSAGE(method, id, params, ip, port, signingKey = null) {
+        const queue = this.MESSAGEQUEUE[ip];
+        if (!queue) {
+            this.log.warn(`UDP ${ip}:${port} ${method}: device queue unavailable`);
+            return;
+        }
+        const signedCount = signingKey ? Object.values(queue).filter(data => data.signingKey).length : 0;
+        if (signedCount >= MAX_SIGNED_WRITES) {
+            this.log.warn(`UDP ${ip}:${port} setPilot: signed write queue full; new command was not sent`);
+            return;
+        }
         const queueID = randomUUID();
         const data = {
             ip: ip,
@@ -266,14 +292,26 @@ class Signifylights extends utils.Adapter {
                 id: id,
                 params: params,
             },
-            message_buffer: Buffer.from(JSON.stringify({ method, id, params })),
+            signingKey,
+            message_buffer: signingKey ? null : Buffer.from(JSON.stringify({ method, id, params })),
         };
 
-        try {
-            this.MESSAGEQUEUE[ip][queueID] = data;
+        queue[queueID] = data;
+        if (signedCount === 0) {
             this.WIZ__SEND_MESSAGE(ip, queueID, this);
-        } catch (e) {
-            this.log.warn(`MSG QUEUE: IP: ${ip}Error: ${e}`);
+        }
+    }
+
+    WIZ__FINISH_MESSAGE(ip, queueID) {
+        const queue = this.MESSAGEQUEUE[ip];
+        const signed = queue[queueID].signingKey;
+        delete queue[queueID];
+        if (signed) {
+            // Only the first signed write is sent. Its ID-less reply cannot match waiting writes.
+            const next = Object.keys(queue).find(id => queue[id].signingKey);
+            if (next) {
+                this.WIZ__SEND_MESSAGE(ip, next, this);
+            }
         }
     }
 
@@ -281,8 +319,10 @@ class Signifylights extends utils.Adapter {
         const realip = await that.getIP(ip);
         if (!realip) {
             that.log.error(`WIZ__SEND_MESSAGE: cannot find ip of ${ip}`);
-            // by deleting the queue we skip steps below
-            delete that.MESSAGEQUEUE[ip][queueID];
+            if (that.MESSAGEQUEUE[ip]?.[queueID]) {
+                that.WIZ__FINISH_MESSAGE(ip, queueID);
+            }
+            return;
         }
         if (
             ip in that.MESSAGEQUEUE &&
@@ -292,29 +332,26 @@ class Signifylights extends utils.Adapter {
             that.ipmap[realip] = ip;
             that.ipmap[ip] = realip;
 
-            that.MESSAGEQUEUE[ip][queueID]['attempt'] = ++that.MESSAGEQUEUE[ip][queueID]['attempt'];
+            const data = that.MESSAGEQUEUE[ip][queueID];
+            data.attempt++;
 
-            that.log.debug(
-                `Nachricht ${queueID} gesendet -> ${ip} ${realip} Versuch: ${that.MESSAGEQUEUE[ip][queueID]['attempt']}`,
-            );
-            //that.log.warn(JSON.stringify(that.MESSAGEQUEUE[ip][queueID]['message']))
+            that.log.debug(`Nachricht ${queueID} gesendet -> ${ip} ${realip} Versuch: ${data.attempt}`);
 
-            that.SOCKETS[that.MESSAGEQUEUE[ip][queueID]['port']].send(
-                that.MESSAGEQUEUE[ip][queueID]['message_buffer'],
-                0,
-                that.MESSAGEQUEUE[ip][queueID]['message_buffer'].length,
-                that.MESSAGEQUEUE[ip][queueID]['port'],
-                realip,
-                err => {
-                    if (err) {
-                        const data = that.MESSAGEQUEUE[ip]?.[queueID];
-                        if (data) {
-                            data.sendFailed = true;
-                            that.log.warn(`UDP ${realip}:${data.port} ${data.message.method}: send failed`);
-                        }
+            let buffer = data.message_buffer;
+            if (data.signingKey) {
+                const params = { ...data.message.params, sigTs: Math.floor(Date.now() / 1000) };
+                const hmac = createHmac('sha256', data.signingKey).update(JSON.stringify(params)).digest('base64');
+                buffer = Buffer.from(JSON.stringify({ method: data.message.method, env: 'pro', params, hmac }));
+            }
+            that.SOCKETS[data.port].send(buffer, 0, buffer.length, data.port, realip, err => {
+                if (err) {
+                    const data = that.MESSAGEQUEUE[ip]?.[queueID];
+                    if (data) {
+                        data.sendFailed = true;
+                        that.log.warn(`UDP ${realip}:${data.port} ${data.message.method}: send failed`);
                     }
-                },
-            );
+                }
+            });
 
             const timeoutid = that.setTimeout(function () {
                 that.WIZ__SEND_MESSAGE(ip, queueID, that);
@@ -338,7 +375,7 @@ class Signifylights extends utils.Adapter {
                     ? 'send failure; no reply received'
                     : 'no reply received';
             that.log.warn(`UDP ${realip}:${data.port} ${data.message.method}: retries exhausted; ${reason}`);
-            delete that.MESSAGEQUEUE[ip][queueID];
+            that.WIZ__FINISH_MESSAGE(ip, queueID);
             if (!data.endpointReceived) {
                 that.WIZ__UPDATE_STATES(ip, { online: false });
             }
@@ -369,7 +406,25 @@ class Signifylights extends utils.Adapter {
     }
 
     WIZ__SETPILOT(client_ip, params) {
-        this.WIZ__QUEUE_MESSAGE('setPilot', this.WIZ__GET_MESSAGEID(), params, client_ip, 38899);
+        const device = this.config?.devices?.find(device => device.active == true && device.ip === client_ip);
+        const home = device?.signingHome;
+        if (home === undefined || home === 'unsigned') {
+            this.WIZ__QUEUE_MESSAGE('setPilot', this.WIZ__GET_MESSAGEID(), params, client_ip, 38899);
+            return;
+        }
+        if (home !== 'home1' && home !== 'home2') {
+            this.log.warn(`UDP ${client_ip}:38899 setPilot: select a valid WiZ signing home in the device settings`);
+            return;
+        }
+        const key = home === 'home1' ? this.config.udpSigningKey : this.config.udpSigningKey2;
+        if (typeof key !== 'string' || key.length !== 32 || !/^[0-9a-f]+$/i.test(key)) {
+            const number = home === 'home1' ? 1 : 2;
+            this.log.warn(
+                `UDP ${client_ip}:38899 setPilot: enter the 32-character hexadecimal UDP signing key for WiZ home ${number} in Main settings`,
+            );
+            return;
+        }
+        this.WIZ__QUEUE_MESSAGE('setPilot', undefined, params, client_ip, 38899, Buffer.from(key, 'hex'));
     }
 
     WIZ__GETSYSTEMCONFIG(client_ip) {
@@ -632,7 +687,10 @@ class Signifylights extends utils.Adapter {
 
         try {
             const deviceId = ip.replace(/\./g, '_');
-            this.MESSAGEQUEUE[ip] = {};
+            // Device type discovery can run again while signed writes are waiting for replies.
+            this.MESSAGEQUEUE[ip] = Object.fromEntries(
+                Object.entries(this.MESSAGEQUEUE[ip] || {}).filter(([, data]) => data.signingKey),
+            );
             this.log.debug(`-> CREATE Device: ${deviceId}`);
 
             let deviceStates = AllDeviceAttributes.MINIMAL();

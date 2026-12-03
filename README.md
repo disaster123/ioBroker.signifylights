@@ -23,15 +23,27 @@ or Philips. All brand and product names are trademarks or registered trademarks 
 Reference to a company or a product name does not imply approval or recommendation of 
 that company or product to the exclusion of others.
 
+## WiZ verified local control
+
+For devices that require signed UDP writes, configure the signing key for their WiZ home:
+
+1. In the WiZ app, select the home and open **Settings → Integrations → Local integrations**. Generate the home export link and open it in your own browser to download the JSON. The link expires after 15 minutes. Local communication must be enabled under the home's **Security** settings. You can keep **Only verified controls** enabled for devices that support signing. [WiZ Local integrations help](https://faq.wizconnected.com/hc/en/7-wiz-v2/faq/1178-local-integrations/)
+2. Open the downloaded JSON locally and copy only the value of `udp_signing_key`, exactly 32 hexadecimal characters. Keep the export link, JSON and key private. Never include them in logs, screenshots or support requests.
+3. In the ioBroker instance's **Main settings**, paste the key into **WiZ home 1 UDP signing key**. In the device address table, select **WiZ home 1** under **UDP signing** for each device that needs signed writes using that key. Save the settings and keep the ioBroker host clock synchronized, for example with NTP.
+
+Existing devices and rows set to **Unsigned** use legacy writes. For a second WiZ home, use the second password field and select **WiZ home 2** for its devices. Each device address should appear once. Both keys use ioBroker's encrypted and protected native settings. The device table stores only the home selection. For more than two homes, use additional instances on separate hosts or bind each instance to a distinct local IPv4 address. Every instance binds UDP ports 38899 and 38900, and a wildcard bind (`0.0.0.0`) conflicts with other instances on the same host.
+
+Signing applies to `setPilot`. Reads and registration use their existing UDP format. A device assigned to a home requires that home's valid key, and a rejection never triggers an unsigned retry. Check the home assignment, key and host clock if a signed write is rejected with `-32602` or `-32605`. [pywizlight signing reference](https://github.com/sbidy/pywizlight/pull/216) · [Firmware and error details](https://github.com/sbidy/pywizlight/issues/213)
+
+Signed writes omit the request ID and run in order per device, with at most 16 outstanding writes including the active write. If the queue is full, the adapter logs and drops the incoming command. A queued write waits for the active write to complete or exhaust its retries. Each send attempt calculates a fresh signature from the current host time.
+
 ## UDP response diagnostics
 
 Device rejections (including Invalid params `-32602`, Security error `-32605`, and
 `success: false`) stop retries only for a matched request and do not mark the lamp
 offline or acknowledge the requested write. Logs contain the source IP/port,
 known method, error code and a standard error description. Arbitrary device error
-messages and payloads are omitted because they may contain credentials. Security
-errors currently require separate investigation; authentication/HMAC support is
-not part of this change.
+messages and payloads are omitted because they may contain credentials.
 
 Replies without an ID normally require a unique pending request with the same
 source IP, port and method. Ambiguous concurrent requests are retained, and (except

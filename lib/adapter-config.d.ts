@@ -5,7 +5,7 @@
 import { native } from "../io-package.json";
 
 type _AdapterConfig = Omit<typeof native, "devices"> & {
-    devices: { active: boolean; ip: string; name: string }[];
+    devices: { active: boolean; ip: string; name: string; signingHome?: "unsigned" | "home1" | "home2" }[];
 };
 
 // Augment the globally declared type ioBroker.AdapterConfig

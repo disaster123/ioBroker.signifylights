@@ -9,5 +9,11 @@
     "polling_intervall": "інтервал опитування (сек)",
     "register_devices": "зареєструвати пристрої для автоматичного оновлення",
     "settings": "Налаштування адаптера",
-    "signifylights adapter settings": "Налаштування адаптера для signifylights"
+    "signifylights adapter settings": "Налаштування адаптера для signifylights",
+    "UDP signing": "Підпис UDP",
+    "Unsigned": "Без підпису",
+    "WiZ home 1": "Дім WiZ 1",
+    "WiZ home 1 UDP signing key": "Дім WiZ 1 – ключ підпису UDP",
+    "WiZ home 2": "Дім WiZ 2",
+    "WiZ home 2 UDP signing key": "Дім WiZ 2 – ключ підпису UDP"
 }
