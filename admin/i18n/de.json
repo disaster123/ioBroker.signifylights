@@ -9,5 +9,11 @@
     "polling_intervall": "Polling-Intervall (Sek.)",
     "register_devices": "Registrieren Sie Geräte für die automatische Aktualisierung",
     "settings": "Adaptereinstellungen",
-    "signifylights adapter settings": "Adaptereinstellungen für signifylights"
+    "signifylights adapter settings": "Adaptereinstellungen für signifylights",
+    "UDP signing": "UDP-Signierung",
+    "Unsigned": "Unsigniert",
+    "WiZ home 1": "WiZ-Zuhause 1",
+    "WiZ home 1 UDP signing key": "WiZ-Zuhause 1 – UDP-Signaturschlüssel",
+    "WiZ home 2": "WiZ-Zuhause 2",
+    "WiZ home 2 UDP signing key": "WiZ-Zuhause 2 – UDP-Signaturschlüssel"
 }

@@ -9,5 +9,11 @@
     "polling_intervall": "interwał sondowania (s)",
     "register_devices": "zarejestrować urządzenia do automatycznej aktualizacji",
     "settings": "Ustawienia adaptera",
-    "signifylights adapter settings": "Ustawienia adaptera dla signifylights"
+    "signifylights adapter settings": "Ustawienia adaptera dla signifylights",
+    "UDP signing": "Podpisywanie UDP",
+    "Unsigned": "Bez podpisu",
+    "WiZ home 1": "Dom WiZ 1",
+    "WiZ home 1 UDP signing key": "Dom WiZ 1 – klucz podpisu UDP",
+    "WiZ home 2": "Dom WiZ 2",
+    "WiZ home 2 UDP signing key": "Dom WiZ 2 – klucz podpisu UDP"
 }

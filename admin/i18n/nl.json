@@ -9,5 +9,11 @@
     "polling_intervall": "polling-interval (sec)",
     "register_devices": "registreer apparaten voor automatische update",
     "settings": "Adapter instellingen",
-    "signifylights adapter settings": "Adapterinstellingen voor signifylights"
+    "signifylights adapter settings": "Adapterinstellingen voor signifylights",
+    "UDP signing": "UDP-ondertekening",
+    "Unsigned": "Onondertekend",
+    "WiZ home 1": "WiZ-huis 1",
+    "WiZ home 1 UDP signing key": "WiZ-huis 1 – UDP-ondertekeningssleutel",
+    "WiZ home 2": "WiZ-huis 2",
+    "WiZ home 2 UDP signing key": "WiZ-huis 2 – UDP-ondertekeningssleutel"
 }

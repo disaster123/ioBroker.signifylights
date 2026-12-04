@@ -161,8 +161,12 @@
       }
     ]
   },
+  "encryptedNative": ["udpSigningKey", "udpSigningKey2"],
+  "protectedNative": ["udpSigningKey", "udpSigningKey2"],
   "native": {
     "devices": [],
+    "udpSigningKey": "",
+    "udpSigningKey2": "",
     "udpip": "",
     "udpmac": "",
     "bind_ip": "0.0.0.0",
