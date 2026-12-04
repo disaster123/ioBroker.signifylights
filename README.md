@@ -41,7 +41,7 @@ The queue holds up to 16 commands per device, including the active write. A pend
 
 Hue and individual-channel commands prepare their payload at the front of the signed queue and reuse it on retries. If required channels are unknown, the command shares a fresh readback and waits up to 3.5 seconds, within its original expiry. It is skipped if the channels remain unknown. Commands whose prerequisites failed still stay skipped. Successful color writes can inform the next command privately. Displayed RGB, HSV, HSL, hex and hue come from reported channels only. A scene or temperature change clears the previous color context, and partial reports can fill in channels within the same mode.
 
-On a signed lamp in confirmed white mode, writing a single `led.r`, `led.g` or `led.b` switches to RGB. The other channels start from the last complete RGB color known to the running adapter, or zero when no RGB color is remembered.
+On a signed lamp in confirmed white mode, writing a single `led.r`, `led.g` or `led.b` switches to RGB with a complete RGB-only command. The other channels start from the last complete RGB color known to the running adapter, or zero when no RGB color is remembered. This memory is not persisted across adapter restarts. In RGB mode, individual channel changes preserve the other known channels; incomplete or unknown RGB states still require a readback. Writing `led.temp` or the supported white channels switches back to white mode.
 
 The adapter schedules an unsigned `getPilot` readback after an authenticated success or an unconfirmed color write that sent a datagram. This works with polling and registration disabled. If a status push conflicts with the current color during the one-second guard after a color write, the adapter withholds its color fields and schedules one reconciliation read after the guard. Other status fields still update immediately. Readbacks share one outstanding request per device and run alongside regular polls. If reconciliation fails, subsequent dependent commands need a new observation, and displayed color stays at the last accepted report.
 
@@ -82,6 +82,11 @@ ports 38899/38900 and explicitly pending destinations are accepted). True silenc
 retains the existing retry and offline behavior.
 
 ## Changelog
+### **WORK IN PROGRESS**
+- (disaster123) Added optional HMAC-signed local control for newer WiZ firmware, with protected signing keys and per-device home selection.
+- (disaster123) Improved UDP response diagnostics and handling of device rejections, missing request IDs and false offline states.
+- (disaster123) Added ordered signed writes and state readback, including switching between white and RGB modes using individual color channels.
+
 ### 1.0.2 (2026-09-13)
 - (disaster123) Hue changes now preserve the current saturation and brightness.
 - (disaster123) Corrected configuration defaults and improved handling of missing device states.
