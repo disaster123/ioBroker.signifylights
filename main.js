@@ -28,6 +28,9 @@ const SIGNED_COLOR_WAIT = 3500;
 const RGB_CHANNELS = ['r', 'g', 'b'];
 const PILOT_CHANNELS = [...RGB_CHANNELS, 'w', 'c'];
 const COLOR_FIELDS = [...PILOT_CHANNELS, 'sceneId', 'sceneid', 'temp', 'rgb', 'hsv', 'hsl', 'hex', 'hue'];
+const WIZ_METHODS = ['getPilot', 'setPilot', 'getSystemConfig', 'registration', 'syncPilot', 'firstBeat'];
+const WIZ_CONNECTIVITY_PROBE = Buffer.from('test');
+const UDP_DEBUG_INTERVAL = 60_000;
 
 /* eslint-disable jsdoc/check-tag-names -- checkJs needs standalone type declarations. */
 /**
@@ -83,6 +86,47 @@ function colorViews(r, g, b) {
  */
 function isColorChannel(value) {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 255;
+}
+
+function isObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeDeviceMac(value) {
+    if (typeof value !== 'string' || !/^(?:[\da-f]{12}|[\da-f]{2}([:-])(?:[\da-f]{2}\1){4}[\da-f]{2})$/i.test(value)) {
+        return;
+    }
+    const mac = value.replace(/[:-]/g, '').toLowerCase();
+    if (mac !== '000000000000' && (parseInt(mac.slice(0, 2), 16) & 1) === 0) {
+        return mac;
+    }
+}
+
+const isNonnegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
+const PUSH_PILOT_FIELDS = {
+    state: value => typeof value === 'boolean',
+    dimming: value => isNonnegativeInteger(value) && value <= 100,
+    speed: isNonnegativeInteger,
+    temp: isNonnegativeInteger,
+    sceneId: isNonnegativeInteger,
+    sceneid: isNonnegativeInteger,
+    rssi: Number.isSafeInteger,
+    ...Object.fromEntries(PILOT_CHANNELS.map(channel => [channel, isColorChannel])),
+};
+
+function validatedPilotPush(params) {
+    const report = {};
+    for (const [field, valid] of Object.entries(PUSH_PILOT_FIELDS)) {
+        if (Object.hasOwn(params, field)) {
+            if (!valid(params[field])) {
+                return;
+            }
+            report[field] = params[field];
+        }
+    }
+    if (Object.keys(report).length > 0) {
+        return report;
+    }
 }
 
 function changesColor(kind) {
@@ -172,7 +216,10 @@ class Signifylights extends utils.Adapter {
         this.signedWrites = new Map();
         /** @type {Map<string, SignedColor>} */
         this.signedColors = new Map();
+        /** @type {Map<string, {address: string, mac: string}>} */
+        this.deviceIdentities = new Map();
         /* eslint-enable jsdoc/check-tag-names */
+        this.udpDebugLogTimes = new Map();
         this.stopping = false;
         this.ipmap = {};
         this.maxAttempt = 10;
@@ -225,21 +272,63 @@ class Signifylights extends utils.Adapter {
         }
     }
 
-    WIZ__RECEIVE_MESSAGE(msg, client) {
-        if (this.stopping) {
+    WIZ__RECEIVE_MESSAGE(datagram, client) {
+        if (this.stopping || datagram.equals(WIZ_CONNECTIVITY_PROBE)) {
             return;
         }
+        let msg;
+        let envelope;
+        try {
+            msg = JSON.parse(datagram.toString());
+            if (isObject(msg)) {
+                const bodies = ['params', 'result', 'error'].filter(key => Object.hasOwn(msg, key));
+                envelope = bodies.length > 1 ? 'mixed' : (bodies[0] ?? 'object');
+            } else {
+                envelope = 'non-object';
+            }
+        } catch {
+            envelope = 'malformed';
+        }
+        // Only known method names are safe to log.
+        const method = isObject(msg) && WIZ_METHODS.includes(msg.method) ? msg.method : 'unknown';
+        const push = envelope === 'params' && isObject(msg.params);
         const objid = this.ipmap[client.address] || client.address;
         const queue = this.MESSAGEQUEUE[objid] || {};
         const entries = Object.entries(queue);
         const endpointCandidates = entries.filter(([, data]) => data.port === client.port);
         const source = `${client.address}:${client.port}`;
-        if (!this.PORTS.includes(client.port) && endpointCandidates.length === 0) {
-            this.log.warn(`UDP ${source}: unexpected source port; reply ignored`);
+        const standardPort = this.PORTS.includes(client.port);
+        const expectedPort = standardPort || endpointCandidates.length > 0;
+        if (method === 'firstBeat' && push && normalizeDeviceMac(msg.params.mac)) {
+            // This adapter only uses configured devices. An announcement cannot add or move one.
+            if (!expectedPort) {
+                this.WIZ__LOG_UNEXPECTED_PORT(source, method, envelope, 'announcement observed');
+            }
+            return;
+        }
+        if (!expectedPort) {
+            if (method === 'syncPilot' && push && Object.hasOwn(this.MESSAGEQUEUE, objid)) {
+                const identity = this.deviceIdentities.get(objid);
+                if (
+                    identity &&
+                    identity.address === client.address &&
+                    (this.ipmap[objid] ?? client.address) === client.address &&
+                    identity.mac === normalizeDeviceMac(msg.params.mac)
+                ) {
+                    // Copy only validated telemetry. A push cannot set identity or reachability.
+                    const report = validatedPilotPush(msg.params);
+                    if (report) {
+                        this.WIZ__RECEIVE_SYNC_PILOT(objid, client, report, false);
+                        this.WIZ__LOG_UNEXPECTED_PORT(source, method, envelope, 'state push accepted');
+                        return;
+                    }
+                }
+            }
+            this.WIZ__LOG_UNEXPECTED_PORT(source, method, envelope, 'datagram ignored');
             return;
         }
         const signedDevice = this.WIZ__USES_SIGNING(objid);
-        const signedEndpoint = signedDevice && this.PORTS.includes(client.port);
+        const signedEndpoint = signedDevice && standardPort;
         // A signed device can also report its status on the other WiZ port.
         // Reachability evidence does not establish a match for any specific request.
         for (const [, data] of signedEndpoint ? entries : endpointCandidates) {
@@ -252,38 +341,21 @@ class Signifylights extends utils.Adapter {
         if (!signedDevice && objid in this.MESSAGEQUEUE) {
             this.WIZ__UPDATE_STATES(objid, { online: true });
         }
-        try {
-            msg = JSON.parse(msg);
-        } catch {
+        if (envelope === 'malformed') {
             this.log.warn(`UDP ${source}: malformed JSON reply; check device firmware/network`);
             return;
         }
-        if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        if (envelope === 'non-object') {
             this.log.warn(`UDP ${source}: non-object JSON reply; check device firmware`);
             return;
         }
-        // Only known method names and standard error descriptions are safe to log.
-        const methods = ['getPilot', 'setPilot', 'getSystemConfig', 'registration', 'syncPilot'];
-        const method = methods.includes(msg.method) ? msg.method : 'unknown';
         if (signedDevice && method === 'setPilot') {
             this.WIZ__RECEIVE_SIGNED_REPLY(objid, client, msg);
             return;
         }
-        if (method === 'syncPilot' && msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)) {
+        if (method === 'syncPilot' && push) {
             if (objid in this.MESSAGEQUEUE) {
-                const report = signedDevice ? this.WIZ__SIGNED_PILOT_REPORT(objid, msg.params, true, true) : msg.params;
-                this.WIZ__UPDATE_STATES(objid, report);
-                const message = Buffer.from(JSON.stringify({ method: 'syncPilot', result: { mac: this.MAC } }));
-                const onSend = err => {
-                    if (err) {
-                        this.log.warn(`UDP ${source} syncPilot: acknowledgement send failed`);
-                    }
-                };
-                try {
-                    this.SOCKETS[38899].send(message, 0, message.length, 38899, client.address, onSend);
-                } catch {
-                    onSend(true);
-                }
+                this.WIZ__RECEIVE_SYNC_PILOT(objid, client, msg.params, true);
             }
             return;
         }
@@ -373,9 +445,41 @@ class Signifylights extends utils.Adapter {
         if (rejected) {
             this.log.warn(`UDP ${source} ${method}${detail}; retries stopped`);
         } else if (['getPilot', 'getSystemConfig'].includes(method)) {
+            const mac = normalizeDeviceMac(msg.result.mac);
+            if (standardPort && mac) {
+                this.deviceIdentities.set(objid, { address: client.address, mac });
+            }
             this.WIZ__UPDATE_STATES(objid, result);
         } else if (method === 'registration') {
             this.WIZ__UPDATE_STATES(objid, { ip: client.address });
+        }
+    }
+
+    WIZ__LOG_UNEXPECTED_PORT(source, method, envelope, action) {
+        // Key by fixed classifications, so a stream of changing ports cannot flood the log or grow the map.
+        const key = `${method}/${envelope}/${action}`;
+        const now = performance.now();
+        if (now - (this.udpDebugLogTimes.get(key) ?? -Infinity) >= UDP_DEBUG_INTERVAL) {
+            this.udpDebugLogTimes.set(key, now);
+            this.log.debug(`UDP ${source} ${method} envelope=${envelope} unexpected source port (${action})`);
+        }
+    }
+
+    WIZ__RECEIVE_SYNC_PILOT(objid, client, params, refreshEndpoint) {
+        const report = this.WIZ__USES_SIGNING(objid)
+            ? this.WIZ__SIGNED_PILOT_REPORT(objid, params, true, true)
+            : params;
+        this.WIZ__UPDATE_STATES(objid, report, refreshEndpoint);
+        const message = Buffer.from(JSON.stringify({ method: 'syncPilot', result: { mac: this.MAC } }));
+        const onSend = err => {
+            if (err) {
+                this.log.warn(`UDP ${client.address}:${client.port} syncPilot: acknowledgement send failed`);
+            }
+        };
+        try {
+            this.SOCKETS[38899].send(message, 0, message.length, 38899, client.address, onSend);
+        } catch {
+            onSend(true);
         }
     }
 
@@ -452,14 +556,16 @@ class Signifylights extends utils.Adapter {
         );
     }
 
-    async WIZ__UPDATE_STATES(ip, result) {
+    async WIZ__UPDATE_STATES(ip, result, refreshEndpoint = true) {
         try {
             const deviceId = ip.replace(/\./g, '_');
             const convert = AllDeviceAttributes.conv_wiz_iob;
 
-            result.ip = ip;
-            if (!('online' in result)) {
-                result.online = true;
+            if (refreshEndpoint) {
+                result.ip = ip;
+                if (!('online' in result)) {
+                    result.online = true;
+                }
             }
 
             for (const key in result) {

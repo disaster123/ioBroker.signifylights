@@ -414,6 +414,8 @@ describe('WiZ signed UDP writes', () => {
         await flush();
         assert.equal(f.sends[1].wire, signedWire({ state: true }, key1, timestamp + 2));
         const delayed = signedReply();
+        f.receive(delayed, home1, 53377);
+        assert.deepEqual(f.updates, []);
         f.receive(delayed);
         f.receive(delayed);
         await flush();

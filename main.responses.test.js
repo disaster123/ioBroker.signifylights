@@ -9,14 +9,17 @@ const createAdapter = proxyquire('./main.js', {
 });
 const host = '192.0.2.1';
 const port = 38899;
+const startupPort = 53377;
+const deviceMac = 'AABBCCDDEEFF';
 
 function fixture() {
     const adapter = createAdapter({});
     const warnings = [];
+    const debug = [];
     const updates = [];
     const sends = [];
     const timers = [];
-    adapter.log = { warn: value => warnings.push(value), debug: () => {}, error: value => warnings.push(value) };
+    adapter.log = { warn: value => warnings.push(value), debug: value => debug.push(value), error: value => warnings.push(value) };
     adapter.MESSAGEQUEUE[host] = {};
     adapter.getIP = async () => host;
     adapter.WIZ__UPDATE_STATES = (_host, values) => updates.push({ ...values });
@@ -39,7 +42,7 @@ function fixture() {
             await adapter.WIZ__SEND_MESSAGE(host, key, adapter);
         }
     };
-    return { adapter, warnings, updates, sends, timers, pending, receive, exhaust };
+    return { adapter, warnings, debug, updates, sends, timers, pending, receive, exhaust };
 }
 
 describe('UDP response handling', () => {
@@ -270,13 +273,91 @@ describe('UDP response handling', () => {
     it('does not refresh reachability or receipt tracking from unexpected source ports', async () => {
         const f = fixture();
         const key = f.pending();
-        f.receive({ method: 'setPilot', id: 1234, result: { success: true } }, { address: host, port: 54321 });
+        f.receive({ method: 'setPilot', id: 1234, result: { success: true } }, { address: host, port: startupPort });
         assert.deepEqual(f.updates, []);
         assert.ok(!f.adapter.MESSAGEQUEUE[host][key].replyReceived);
         assert.ok(!f.adapter.MESSAGEQUEUE[host][key].endpointReceived);
         await f.exhaust(key);
         assert.deepEqual(f.updates, [{ online: false }]);
-        assert.match(f.warnings.join(), /unexpected source port/);
+        assert.doesNotMatch(f.warnings.join(), /unexpected source port/);
+        assert.match(f.debug.join(), /:53377 setPilot envelope=result unexpected source port \(datagram ignored\)/);
+    });
+
+    it('silently ignores exact WiZ connectivity probes on either source port during startup', () => {
+        const f = fixture();
+        const key = f.pending();
+        for (let i = 0; i < 7; i++) {
+            f.receive('test', { address: host, port: startupPort });
+            f.receive('test');
+        }
+        assert.deepEqual(f.warnings, []);
+        assert.deepEqual(f.debug, []);
+        assert.deepEqual(f.updates, []);
+        assert.deepEqual(f.sends, []);
+        assert.equal(f.adapter.MESSAGEQUEUE[host][key].endpointReceived, undefined);
+    });
+
+    it('handles firstBeat passively and logs bounded, safe classifications for unfamiliar startup traffic', () => {
+        const f = fixture();
+        const key = f.pending('registration');
+        const announcement = { method: 'firstBeat', id: 0, env: 'pro', params: { mac: deviceMac, fwVersion: '1.17.1' } };
+        f.receive(announcement);
+        for (let i = 0; i < 7; i++) {
+            const source = { address: '192.0.2.2', port: startupPort + i };
+            f.receive(announcement, source);
+            f.receive({ method: 'SECRET\n'.repeat(100), params: {}, hmac: 'SECRET' }, source);
+            f.receive('test ', source);
+        }
+        f.receive({ method: 'firstBeat', params: { mac: 'SECRET' } }, { address: host, port: startupPort });
+        f.receive({ method: 'registration', id: 1234, result: { success: true, mac: deviceMac } }, { address: host, port: startupPort });
+        assert.deepEqual(f.warnings, []);
+        assert.deepEqual(f.updates, []);
+        assert.deepEqual(f.sends, []);
+        assert.deepEqual(Object.keys(f.adapter.MESSAGEQUEUE), [host]);
+        assert.deepEqual(f.adapter.ipmap, {});
+        assert.equal(f.adapter.MESSAGEQUEUE[host][key].endpointReceived, undefined);
+        assert.equal(f.adapter.MESSAGEQUEUE[host][key].replyReceived, undefined);
+        assert.deepEqual(f.debug, [
+            'UDP 192.0.2.2:53377 firstBeat envelope=params unexpected source port (announcement observed)',
+            'UDP 192.0.2.2:53377 unknown envelope=params unexpected source port (datagram ignored)',
+            'UDP 192.0.2.2:53377 unknown envelope=malformed unexpected source port (datagram ignored)',
+            'UDP 192.0.2.1:53377 firstBeat envelope=params unexpected source port (datagram ignored)',
+            'UDP 192.0.2.1:53377 registration envelope=result unexpected source port (datagram ignored)',
+        ]);
+    });
+
+    it('accepts off-port syncPilot telemetry only for a verified IP and MAC without refreshing online', () => {
+        const f = fixture();
+        const source = { address: host, port: startupPort };
+        const push = { method: 'syncPilot', id: 1, env: 'pro', params: { mac: 'aa:bb:cc:dd:ee:ff', state: false, dimming: 12 } };
+        f.receive(push, source);
+        f.pending('getSystemConfig');
+        f.receive({ method: 'getSystemConfig', id: 1234, result: { mac: deviceMac } });
+        assert.deepEqual(f.updates, [{ online: true }, { mac: deviceMac }]);
+
+        const poll = f.pending('getPilot', 0);
+        const otherAddress = '192.0.2.2';
+        f.adapter.ipmap[otherAddress] = host;
+        f.receive(push, { ...source, address: otherAddress });
+        f.receive({ ...push, result: { success: true } }, source);
+        f.receive({ ...push, params: { ...push.params, mac: '001122334455' } }, source);
+        f.receive({ ...push, params: { ...push.params, state: 'false' } }, source);
+        f.receive({ ...push, params: { mac: deviceMac } }, source);
+        assert.equal(f.sends.length, 0);
+        assert.equal(f.updates.length, 2);
+
+        const states = [];
+        f.adapter.setState = (id, state) => states.push([id, state.val]);
+        f.adapter.WIZ__UPDATE_STATES = Object.getPrototypeOf(f.adapter).WIZ__UPDATE_STATES;
+        f.adapter.MAC = 'ABCDEFABCDEF';
+        f.receive({ ...push, params: { ...push.params, online: true, ip: otherAddress, moduleName: 'SECRET' } }, source);
+        assert.deepEqual(states, [['192_0_2_1.led.state', false], ['192_0_2_1.led.dimming', 12]]);
+        assert.deepEqual(f.adapter.MESSAGEQUEUE[host][poll].endpointReceived, undefined);
+        assert.deepEqual(f.adapter.MESSAGEQUEUE[host][poll].replyReceived, undefined);
+        assert.deepEqual(f.warnings, []);
+        assert.equal(f.sends.length, 1);
+        assert.deepEqual(JSON.parse(f.sends[0][0].toString()), { method: 'syncPilot', result: { mac: f.adapter.MAC } });
+        assert.deepEqual(f.sends[0].slice(3, 5), [port, host]);
     });
 
     it('tracks unrelated method traffic only as endpoint reachability, preventing false offline', async () => {
