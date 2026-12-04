@@ -96,6 +96,75 @@ describe('WiZ signed UDP writes', () => {
 
     afterEach(() => mock.restoreAll());
 
+    it('switches from a white-only report with one RGB channel and preserves the new companions', async () => {
+        const f = fixture();
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        const white = { sceneId: 0, temp: 2700, w: 80, c: 30, state: false, dimming: 55 };
+        f.receive({ method: 'getPilot', result: white });
+
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.g', { val: 40, ack: false });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.r', { val: 100, ack: false });
+        await flush();
+        assert.deepEqual(f.sends.slice(1).map(({ wire }) => wire), [signedWire({ r: 0, g: 40, b: 0 })]);
+        assert.deepEqual(f.updates, [{ address: home1, ...white }]);
+
+        f.receive(signedReply());
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ r: 100, g: 40, b: 0 }));
+        assert.deepEqual(f.updates.at(-1), { address: home1, online: true });
+    });
+
+    it('restores remembered RGB after white transitions without remembering a rejected write', async () => {
+        const f = fixture();
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, r: 100, g: 40, b: 1 } });
+
+        f.adapter.WIZ__SET_COLORTEMP(home1, 3200);
+        f.adapter.WIZ__SET_COLOR(home1, 'b', 200);
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ temp: 3200 }));
+        f.receive(signedReply());
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ r: 100, g: 40, b: 200 }));
+        f.receive(signedReply());
+
+        f.adapter.WIZ__SET_COLOR_RGB(home1, [1, 2, 3]);
+        await flush();
+        f.receive(signedReply('error', { code: -32602 }));
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, w: 90, c: 10 } });
+        assert.equal(f.updates.at(-1).rgb, undefined);
+        f.adapter.WIZ__SET_COLOR(home1, 'g', 25);
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ r: 100, g: 25, b: 200 }));
+    });
+
+    it('reads back unknown or partial RGB without borrowing remembered companions', async () => {
+        for (const status of [{ sceneId: 0, state: true }, { sceneId: 0, w: 80 }, { sceneId: 0, r: 23, w: 80, c: 10 }]) {
+            const f = fixture();
+            f.adapter.WIZ__GETPILOT(home1);
+            await flush();
+            f.receive({ method: 'getPilot', result: { sceneId: 0, r: 100, g: 40, b: 1 } });
+            f.adapter.WIZ__GETPILOT(home1);
+            await flush();
+            f.receive({ method: 'getPilot', result: { sceneId: 7 } });
+            f.adapter.WIZ__GETPILOT(home1);
+            await flush();
+            f.receive({ method: 'getPilot', result: status });
+
+            f.adapter.WIZ__SET_COLOR(home1, 'g', 42);
+            await flush();
+            assert.equal(JSON.parse(f.sends.at(-1).wire).method, 'getPilot');
+            f.receive({ method: 'getPilot', result: status });
+            await flush();
+            assert.ok(f.sends.every(({ wire }) => JSON.parse(wire).method === 'getPilot'));
+            assert.match(f.logs.join(), /companion channels are unknown/);
+        }
+    });
+
     it('sends the pywizlight known-answer payload and reads state after an ID-less success without polling', async () => {
         const f = fixture({ polling_intervall: 0, register_devices: false });
         f.adapter.WIZ__SET_STATE(home1, true);
