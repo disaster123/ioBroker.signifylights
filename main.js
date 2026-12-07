@@ -25,6 +25,7 @@ const SIGNED_REPLY_CLOCK_SKEW = 5;
 const SIGNED_READBACK_DELAY = 200;
 const SIGNED_READBACK_TIMEOUT = 2500;
 const SIGNED_COLOR_WAIT = 3500;
+const DEFAULT_STATIC_TEMP = 3000;
 const RGB_CHANNELS = ['r', 'g', 'b'];
 const PILOT_CHANNELS = [...RGB_CHANNELS, 'w', 'c'];
 const COLOR_FIELDS = [...PILOT_CHANNELS, 'sceneId', 'sceneid', 'temp', 'rgb', 'hsv', 'hsl', 'hex', 'hue'];
@@ -67,6 +68,7 @@ const UDP_DEBUG_INTERVAL = 60_000;
 /**
  * @typedef {{
  *   observed: PilotColor, intent?: PilotColor, lastRgb?: {r: number, g: number, b: number},
+ *   lastStatic?: {r: number, g: number, b: number} | {temp: number},
  *   revision: number, guardUntil: number, readAfter: number, reconciling?: boolean,
  *   pendingReadback?: SignedReadback, readback?: SignedReadback, readTimer?: ioBroker.Timeout, readAt?: number
  * }} SignedColor
@@ -181,17 +183,26 @@ function mergePilotColor(previous, report) {
     };
 }
 
-function rememberRgb(color, snapshot) {
-    const { r, g, b } = snapshot.channels;
-    if (
-        !snapshot.white &&
-        !(snapshot.sceneId > 0) &&
-        !(snapshot.temp > 0) &&
-        isColorChannel(r) &&
-        isColorChannel(g) &&
-        isColorChannel(b)
-    ) {
+function rememberStaticColor(color, snapshot, fromWrite = false) {
+    if (snapshot.sceneId > 0) {
+        return;
+    }
+    const { r, g, b, w, c } = snapshot.channels;
+    if (snapshot.temp > 0) {
+        if (snapshot.white || (r === 0 && g === 0 && b === 0)) {
+            color.lastStatic = { temp: snapshot.temp };
+        }
+        return;
+    }
+    if (snapshot.white || ![r, g, b].every(isColorChannel)) {
+        return;
+    }
+    if (!fromWrite || (w === undefined && c === undefined)) {
         color.lastRgb = { r, g, b };
+    }
+    if (!(w > 0 || c > 0)) {
+        // Black is a valid RGB baseline for channel edits, but can leave a lamp dark.
+        color.lastStatic = r || g || b ? { r, g, b } : undefined;
     }
 }
 
@@ -657,6 +668,12 @@ class Signifylights extends utils.Adapter {
         }
 
         const baseline = color.intent || color.observed;
+        const reportedScene = snapshot.sceneId;
+        if (reportedScene === undefined && (baseline.sceneId ?? 0) > 0) {
+            // Partial reports can contain animation channels without repeating the active scene.
+            snapshot.sceneId = baseline.sceneId;
+            snapshot.white = false;
+        }
         const modeChanged = colorModeChanged(baseline, snapshot);
         if (
             pushed &&
@@ -673,7 +690,7 @@ class Signifylights extends utils.Adapter {
             color.reconciling &&
             (!pushed ||
                 (performance.now() >= color.guardUntil &&
-                    (entries.length || snapshot.sceneId !== undefined || snapshot.temp !== undefined)))
+                    (entries.length || reportedScene !== undefined || snapshot.temp !== undefined)))
         ) {
             // Rebuild from the new observation. A partial reply cannot vouch for the previous color.
             color.observed = { channels: {} };
@@ -684,8 +701,8 @@ class Signifylights extends utils.Adapter {
             }
         }
         color.observed = mergePilotColor(color.observed, snapshot);
-        if (RGB_CHANNELS.some(channel => channel in snapshot.channels)) {
-            rememberRgb(color, color.observed);
+        if (snapshot.temp > 0 || RGB_CHANNELS.some(channel => channel in snapshot.channels)) {
+            rememberStaticColor(color, color.observed);
         }
         if (color.intent) {
             const contradictsIntent = entries.some(
@@ -694,8 +711,8 @@ class Signifylights extends utils.Adapter {
             color.intent = modeChanged || contradictsIntent ? undefined : mergePilotColor(color.intent, snapshot);
         }
         Object.assign(result, snapshot.channels);
-        if (snapshot.sceneId !== undefined) {
-            result.sceneId = snapshot.sceneId;
+        if (reportedScene !== undefined) {
+            result.sceneId = reportedScene;
         }
         if (snapshot.temp !== undefined) {
             result.temp = snapshot.temp;
@@ -711,8 +728,8 @@ class Signifylights extends utils.Adapter {
         const color = this.WIZ__SIGNED_COLOR(ip);
         color.observed = { channels: {} };
         color.intent = params ? pilotColor(params, true) : undefined;
-        if (color.intent && !('w' in color.intent.channels || 'c' in color.intent.channels)) {
-            rememberRgb(color, color.intent);
+        if (color.intent) {
+            rememberStaticColor(color, color.intent, true);
         }
         color.revision++;
         // Unsolicited status may have been emitted before the write took effect.
@@ -1212,11 +1229,22 @@ class Signifylights extends utils.Adapter {
         this.WIZ__SETPILOT(client_ip, { temp: state }, 'temperature');
     }
 
-    async WIZ__REQUIRE_SIGNED_CHANNELS(ip, required, switchFromWhite = false) {
+    /**
+     * @param {string} ip Configured device address
+     * @param {string[]} required Channels needed to construct the command
+     * @param {'channel' | 'hue'} [rgbTransition] RGB control requesting the channels
+     */
+    async WIZ__REQUIRE_SIGNED_CHANNELS(ip, required, rgbTransition) {
         const color = this.WIZ__SIGNED_COLOR(ip);
         const available = () => {
             const current = color.intent || color.observed;
-            if (switchFromWhite && current.white === true && !color.reconciling) {
+            if (rgbTransition && (current.sceneId ?? 0) > 0) {
+                if (!color.reconciling) {
+                    return color.lastRgb ?? (rgbTransition === 'channel' ? { r: 0, g: 0, b: 0 } : undefined);
+                }
+                return;
+            }
+            if (rgbTransition === 'channel' && current.white === true && !color.reconciling) {
                 // Remembered RGB is only a starting point for a deliberate mode switch.
                 return color.lastRgb || { r: 0, g: 0, b: 0 };
             }
@@ -1264,7 +1292,11 @@ class Signifylights extends utils.Adapter {
                     const required = rgbWrite
                         ? RGB_CHANNELS.filter(channel => channel !== changedChannel)
                         : [changedChannel === 'w' ? 'c' : 'w'];
-                    const known = await this.WIZ__REQUIRE_SIGNED_CHANNELS(client_ip, required, rgbWrite);
+                    const known = await this.WIZ__REQUIRE_SIGNED_CHANNELS(
+                        client_ip,
+                        required,
+                        rgbWrite ? 'channel' : undefined,
+                    );
                     if (!known) {
                         this.log.warn(`Cannot set color channel for ${client_ip}: companion channels are unknown`);
                         return null;
@@ -1354,7 +1386,9 @@ class Signifylights extends utils.Adapter {
     }
 
     async WIZ__GET_HUE_RGB(client_ip, hue, signed) {
-        const awaitedChannels = signed ? await this.WIZ__REQUIRE_SIGNED_CHANNELS(client_ip, RGB_CHANNELS) : undefined;
+        const awaitedChannels = signed
+            ? await this.WIZ__REQUIRE_SIGNED_CHANNELS(client_ip, RGB_CHANNELS, 'hue')
+            : undefined;
         const rgb = signed
             ? RGB_CHANNELS.map(channel => (awaitedChannels || {})[channel])
             : (await Promise.all(['led.r', 'led.g', 'led.b'].map(key => this.WIZ__GET_IOB_STATE(client_ip, key)))).map(
@@ -1395,6 +1429,15 @@ class Signifylights extends utils.Adapter {
     }
 
     WIZ__SET_SCENE(client_ip, state) {
+        if (state === 0 && this.WIZ__USES_SIGNING(client_ip)) {
+            // Resolve at the front of the signed queue so prior successful writes can supply the color.
+            this.WIZ__SETPILOT(
+                client_ip,
+                () => this.WIZ__SIGNED_COLOR(client_ip).lastStatic ?? { temp: DEFAULT_STATIC_TEMP },
+                'scene',
+            );
+            return;
+        }
         this.WIZ__SETPILOT(client_ip, { sceneid: state }, 'scene');
     }
 
