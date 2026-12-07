@@ -326,7 +326,7 @@ describe('UDP response handling', () => {
         ]);
     });
 
-    it('accepts off-port syncPilot telemetry only for a verified IP and MAC without refreshing online', () => {
+    it('accepts off-port syncPilot telemetry for a verified IP and MAC without refreshing online or acknowledging', () => {
         const f = fixture();
         const source = { address: host, port: startupPort };
         const push = { method: 'syncPilot', id: 1, env: 'pro', params: { mac: 'aa:bb:cc:dd:ee:ff', state: false, dimming: 12 } };
@@ -349,15 +349,12 @@ describe('UDP response handling', () => {
         const states = [];
         f.adapter.setState = (id, state) => states.push([id, state.val]);
         f.adapter.WIZ__UPDATE_STATES = Object.getPrototypeOf(f.adapter).WIZ__UPDATE_STATES;
-        f.adapter.MAC = 'ABCDEFABCDEF';
         f.receive({ ...push, params: { ...push.params, online: true, ip: otherAddress, moduleName: 'SECRET' } }, source);
         assert.deepEqual(states, [['192_0_2_1.led.state', false], ['192_0_2_1.led.dimming', 12]]);
         assert.deepEqual(f.adapter.MESSAGEQUEUE[host][poll].endpointReceived, undefined);
         assert.deepEqual(f.adapter.MESSAGEQUEUE[host][poll].replyReceived, undefined);
         assert.deepEqual(f.warnings, []);
-        assert.equal(f.sends.length, 1);
-        assert.deepEqual(JSON.parse(f.sends[0][0].toString()), { method: 'syncPilot', result: { mac: f.adapter.MAC } });
-        assert.deepEqual(f.sends[0].slice(3, 5), [port, host]);
+        assert.deepEqual(f.sends, []);
     });
 
     it('tracks unrelated method traffic only as endpoint reachability, preventing false offline', async () => {

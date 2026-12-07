@@ -77,15 +77,23 @@ pending requests on that endpoint, separately from method-specific receipt
 tracking. A reply for one method does not claim correlation with unrelated methods,
 but their exhaustion will not mark a device offline after traffic was received.
 Malformed traffic is also reachability evidence, not a successful response.
-Unexpected source ports are ignored without refreshing reachability (known protocol
-ports 38899/38900 and explicitly pending destinations are accepted). True silence
-retains the existing retry and offline behavior.
+The source-port guard recognizes WiZ ports 38899 and 38900 and explicitly pending
+destinations. Command replies still have to match their request. The adapter
+silently ignores exact `test` connectivity probes and treats `firstBeat` as a
+passive announcement.
+A `syncPilot` push from an unexpected port can update reported state when its IP
+and MAC match a successful, correlated read for the current address assignment.
+A reassigned address requires a fresh read to establish that match. These pushes
+leave reachability and pending requests untouched and receive no acknowledgement.
+Dropped traffic from unexpected ports is logged at debug level with a rate limit
+and safe packet metadata. True silence retains the existing retry and offline behavior.
 
 ## Changelog
 ### **WORK IN PROGRESS**
 - (disaster123) Added optional HMAC-signed local control for newer WiZ firmware, with protected signing keys and per-device home selection.
 - (disaster123) Improved UDP response diagnostics and handling of device rejections, missing request IDs and false offline states.
 - (disaster123) Added ordered signed writes and state readback, including switching between white and RGB modes using individual color channels.
+- (disaster123) Reduced WiZ startup log noise and accepted validated status pushes from unexpected UDP ports. (#153)
 
 ### 1.0.2 (2026-09-13)
 - (disaster123) Hue changes now preserve the current saturation and brightness.
