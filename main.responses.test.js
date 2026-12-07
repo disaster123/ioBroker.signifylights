@@ -21,6 +21,7 @@ function fixture() {
     const timers = [];
     adapter.log = { warn: value => warnings.push(value), debug: value => debug.push(value), error: value => warnings.push(value) };
     adapter.MESSAGEQUEUE[host] = {};
+    const endpoint = adapter.WIZ__ASSIGN_ADDRESS(host, host);
     adapter.getIP = async () => host;
     adapter.WIZ__UPDATE_STATES = (_host, values) => updates.push({ ...values });
     adapter.SOCKETS[port] = { send: (...args) => { sends.push(args); args.at(-1)(null); } };
@@ -31,6 +32,8 @@ function fixture() {
         adapter.MESSAGEQUEUE[host][key] = {
             ip: host, port: targetPort, attempt: 0, message: { method, id, params: { state: true } },
             message_buffer: Buffer.from('{}'),
+            // These fixtures represent requests already eligible for replies on this endpoint.
+            attemptEndpoint: endpoint, firstEndpoint: endpoint, endpointSends: 1,
         };
         return key;
     }
@@ -72,10 +75,11 @@ describe('UDP response handling', () => {
         it(`treats success=false as terminal with ${idless ? 'no ID' : 'exact ID'}`, async () => {
             const f = fixture();
             const key = f.pending();
+            await f.adapter.WIZ__SEND_MESSAGE(host, key, f.adapter);
             f.receive({ method: 'setPilot', ...(idless ? {} : { id: 1234 }), result: { success: false, state: true } });
             await f.adapter.WIZ__SEND_MESSAGE(host, key, f.adapter);
             assert.deepEqual(f.adapter.MESSAGEQUEUE[host], {});
-            assert.deepEqual(f.sends, []);
+            assert.equal(f.sends.length, 1);
             assert.deepEqual(f.updates, [{ online: true }]);
             assert.match(f.warnings.join(), /success=false/);
         });
@@ -314,7 +318,7 @@ describe('UDP response handling', () => {
         assert.deepEqual(f.updates, []);
         assert.deepEqual(f.sends, []);
         assert.deepEqual(Object.keys(f.adapter.MESSAGEQUEUE), [host]);
-        assert.deepEqual(f.adapter.ipmap, {});
+        assert.deepEqual(f.adapter.ipmap, { [host]: host });
         assert.equal(f.adapter.MESSAGEQUEUE[host][key].endpointReceived, undefined);
         assert.equal(f.adapter.MESSAGEQUEUE[host][key].replyReceived, undefined);
         assert.deepEqual(f.debug, [
@@ -416,8 +420,10 @@ describe('UDP response handling', () => {
         const f = fixture();
         f.adapter.MESSAGEQUEUE['lamp.example'] = f.adapter.MESSAGEQUEUE[host];
         delete f.adapter.MESSAGEQUEUE[host];
-        f.adapter.ipmap[host] = 'lamp.example';
-        f.adapter.MESSAGEQUEUE['lamp.example'].entry = { port, message: { method: 'setPilot', id: 1234 } };
+        const endpoint = f.adapter.WIZ__ASSIGN_ADDRESS('lamp.example', host);
+        f.adapter.MESSAGEQUEUE['lamp.example'].entry = {
+            port, message: { method: 'setPilot', id: 1234 }, attemptEndpoint: endpoint, endpointSends: 1,
+        };
         f.receive({ method: 'setPilot', error: { code: -32605 } });
         assert.deepEqual(f.adapter.MESSAGEQUEUE['lamp.example'], {});
     });

@@ -34,6 +34,12 @@ const UDP_DEBUG_INTERVAL = 60_000;
 
 /* eslint-disable jsdoc/check-tag-names -- checkJs needs standalone type declarations. */
 /**
+ * @typedef {{generation: number, queueID: string, reused: boolean}} SentRequest
+ */
+/**
+ * @typedef {{address: string, generation: number, reassigned: boolean, requests: Map<string, SentRequest>}} DeviceEndpoint
+ */
+/**
  * @typedef {{
  *   key: Buffer,
  *   params: Record<string, unknown> | (() => Record<string, unknown> | null | Promise<Record<string, unknown> | null>),
@@ -44,7 +50,7 @@ const UDP_DEBUG_INTERVAL = 60_000;
  *   expiresAt: number,
  *   attempt: number,
  *   firstSentAt?: number,
- *   address?: string,
+ *   endpoint?: DeviceEndpoint,
  *   endpointReceived?: boolean,
  *   timer?: ioBroker.Timeout
  * }} SignedWrite
@@ -90,6 +96,12 @@ function isColorChannel(value) {
 
 function isObject(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function requestSignature(port, method, id) {
+    if (WIZ_METHODS.includes(method) && Number.isSafeInteger(id) && id !== 0) {
+        return `${port}/${method}/${id}`;
+    }
 }
 
 function normalizeDeviceMac(value) {
@@ -216,11 +228,15 @@ class Signifylights extends utils.Adapter {
         this.signedWrites = new Map();
         /** @type {Map<string, SignedColor>} */
         this.signedColors = new Map();
-        /** @type {Map<string, {address: string, mac: string}>} */
+        /** @type {Map<string, {endpoint: DeviceEndpoint, mac: string}>} */
         this.deviceIdentities = new Map();
-        /** @type {Map<string, string>} */
-        this.deviceAddresses = new Map();
+        /** @type {Map<string, DeviceEndpoint>} */
+        this.deviceEndpoints = new Map();
+        // Keep explicit IDs for each source address across ownership changes and request removal.
+        /** @type {Map<string, DeviceEndpoint['requests']>} */
+        this.addressRequests = new Map();
         /* eslint-enable jsdoc/check-tag-names */
+        this.endpointGeneration = 0;
         this.udpDebugLogTimes = new Map();
         this.stopping = false;
         this.ipmap = {}; // Resolved source address to configured device.
@@ -247,24 +263,46 @@ class Signifylights extends utils.Adapter {
     }
 
     WIZ__ASSIGN_ADDRESS(device, address) {
-        const previousAddress = this.deviceAddresses.get(device);
+        const previous = this.deviceEndpoints.get(device);
         const previousOwner = this.ipmap[address] ?? address;
-        if (previousAddress === address && previousOwner === device) {
-            return;
+        if (previous?.address === address && previousOwner === device) {
+            return previous;
         }
-        this.deviceIdentities.delete(device);
-        if (previousAddress !== undefined && this.ipmap[previousAddress] === device) {
-            delete this.ipmap[previousAddress];
+        this.WIZ__RESET_ENDPOINT_EVIDENCE(device);
+        if (previous && this.ipmap[previous.address] === device) {
+            delete this.ipmap[previous.address];
         }
         if (previousOwner !== device) {
             // An unclaimed source address can also represent a device configured by its literal IP.
-            this.deviceIdentities.delete(previousOwner);
-            if (this.deviceAddresses.get(previousOwner) === address) {
-                this.deviceAddresses.delete(previousOwner);
+            this.WIZ__RESET_ENDPOINT_EVIDENCE(previousOwner);
+            if (this.deviceEndpoints.get(previousOwner)?.address === address) {
+                this.deviceEndpoints.delete(previousOwner);
             }
         }
-        this.deviceAddresses.set(device, address);
+        const history = this.addressRequests.get(address);
+        const endpoint = {
+            address,
+            generation: ++this.endpointGeneration,
+            reassigned: previous !== undefined || history !== undefined,
+            requests: history ?? new Map(),
+        };
+        this.addressRequests.set(address, endpoint.requests);
+        this.deviceEndpoints.set(device, endpoint);
         this.ipmap[address] = device;
+        return endpoint;
+    }
+
+    WIZ__RESET_ENDPOINT_EVIDENCE(device) {
+        this.deviceIdentities.delete(device);
+        for (const data of Object.values(this.MESSAGEQUEUE[device] || {})) {
+            data.endpointReceived = false;
+            data.replyReceived = false;
+            data.sendFailed = false;
+        }
+        const write = this.signedWrites.get(device)?.active;
+        if (write) {
+            write.endpointReceived = false;
+        }
     }
 
     async open_udp_sockets() {
@@ -316,9 +354,12 @@ class Signifylights extends utils.Adapter {
         const method = isObject(msg) && WIZ_METHODS.includes(msg.method) ? msg.method : 'unknown';
         const push = envelope === 'params' && isObject(msg.params);
         const objid = this.ipmap[client.address] || client.address;
-        const currentAddress = this.deviceAddresses.get(objid) ?? objid;
+        const endpoint = this.deviceEndpoints.get(objid);
+        const current = endpoint?.address === client.address ? endpoint : undefined;
         const queue = this.MESSAGEQUEUE[objid] || {};
-        const entries = Object.entries(queue);
+        const entries = current
+            ? Object.entries(queue).filter(([, data]) => data.attemptEndpoint === current && data.endpointSends > 0)
+            : [];
         const endpointCandidates = entries.filter(([, data]) => data.port === client.port);
         const source = `${client.address}:${client.port}`;
         const standardPort = this.PORTS.includes(client.port);
@@ -333,12 +374,7 @@ class Signifylights extends utils.Adapter {
         if (!expectedPort) {
             if (method === 'syncPilot' && push && Object.hasOwn(this.MESSAGEQUEUE, objid)) {
                 const identity = this.deviceIdentities.get(objid);
-                if (
-                    identity &&
-                    identity.address === client.address &&
-                    currentAddress === client.address &&
-                    identity.mac === normalizeDeviceMac(msg.params.mac)
-                ) {
+                if (identity && identity.endpoint === current && identity.mac === normalizeDeviceMac(msg.params.mac)) {
                     // Copy only validated telemetry. A push cannot set identity or reachability.
                     const report = validatedPilotPush(msg.params);
                     if (report) {
@@ -351,6 +387,12 @@ class Signifylights extends utils.Adapter {
             this.WIZ__LOG_UNEXPECTED_PORT(source, method, envelope, 'datagram ignored');
             return;
         }
+        const signature = requestSignature(client.port, method, msg?.id);
+        const sent = signature === undefined ? undefined : this.addressRequests.get(client.address)?.get(signature);
+        if (sent && sent.generation !== current?.generation) {
+            // An explicit reply ID last sent under a previous address assignment is stale.
+            return;
+        }
         const signedDevice = this.WIZ__USES_SIGNING(objid);
         const signedEndpoint = signedDevice && standardPort;
         // A signed device can also report its status on the other WiZ port.
@@ -359,10 +401,10 @@ class Signifylights extends utils.Adapter {
             data.endpointReceived = true;
         }
         const signedWrite = this.signedWrites.get(objid)?.active;
-        if (signedWrite && signedEndpoint && (!signedWrite.address || signedWrite.address === client.address)) {
+        if (signedWrite && signedEndpoint && current && signedWrite.endpoint === current) {
             signedWrite.endpointReceived = true;
         }
-        if (!signedDevice && objid in this.MESSAGEQUEUE) {
+        if (!signedDevice && current && objid in this.MESSAGEQUEUE) {
             this.WIZ__UPDATE_STATES(objid, { online: true });
         }
         if (envelope === 'malformed') {
@@ -378,7 +420,7 @@ class Signifylights extends utils.Adapter {
             return;
         }
         if (method === 'syncPilot' && push) {
-            if (objid in this.MESSAGEQUEUE) {
+            if (current && Object.hasOwn(this.MESSAGEQUEUE, objid)) {
                 this.WIZ__RECEIVE_SYNC_PILOT(objid, client, msg.params, true);
             }
             return;
@@ -470,8 +512,21 @@ class Signifylights extends utils.Adapter {
             this.log.warn(`UDP ${source} ${method}${detail}; retries stopped`);
         } else if (['getPilot', 'getSystemConfig'].includes(method)) {
             const mac = normalizeDeviceMac(msg.result.mac);
-            if (standardPort && mac && currentAddress === client.address) {
-                this.deviceIdentities.set(objid, { address: client.address, mac });
+            // After reassignment, legacy snapshots and retransmitted IDs can be indistinguishable from old replies.
+            const verifiedRead =
+                method === 'getSystemConfig' &&
+                matches.length === 1 &&
+                sent &&
+                sent.queueID === matches[0][0] &&
+                !sent.reused;
+            if (
+                standardPort &&
+                mac &&
+                current &&
+                (!current.reassigned || verifiedRead) &&
+                matches.every(([, data]) => data.firstEndpoint === current)
+            ) {
+                this.deviceIdentities.set(objid, { endpoint: current, mac });
             }
             this.WIZ__UPDATE_STATES(objid, result);
         } else if (method === 'registration') {
@@ -517,7 +572,8 @@ class Signifylights extends utils.Adapter {
             !queue ||
             !write ||
             write.firstSentAt === undefined ||
-            write.address !== client.address ||
+            write.endpoint?.address !== client.address ||
+            write.endpoint !== this.deviceEndpoints.get(ip) ||
             client.port !== 38899 ||
             Object.hasOwn(msg, 'id')
         ) {
@@ -842,7 +898,8 @@ class Signifylights extends utils.Adapter {
         }
         const request = that.MESSAGEQUEUE[ip][queueID];
         const realip =
-            (request.readback && that.deviceAddresses.get(ip)) || (await that.getIP(ip).catch(() => undefined));
+            (request.readback && that.deviceEndpoints.get(ip)?.address) ||
+            (await that.getIP(ip).catch(() => undefined));
         if (that.stopping || that.MESSAGEQUEUE[ip]?.[queueID] !== request) {
             return;
         }
@@ -858,7 +915,20 @@ class Signifylights extends utils.Adapter {
             queueID in that.MESSAGEQUEUE[ip] &&
             that.MESSAGEQUEUE[ip][queueID]['attempt'] < maxAttempt
         ) {
-            that.WIZ__ASSIGN_ADDRESS(ip, realip);
+            const endpoint = that.WIZ__ASSIGN_ADDRESS(ip, realip);
+            if (pending.attemptEndpoint !== endpoint) {
+                pending.attemptEndpoint = endpoint;
+                pending.endpointSends = 0;
+            }
+            pending.endpointSends++;
+            pending.firstEndpoint ??= endpoint;
+            const signature = requestSignature(pending.port, pending.message.method, pending.message.id);
+            if (signature !== undefined) {
+                const prior = endpoint.requests.get(signature);
+                if (prior?.generation !== endpoint.generation || prior.queueID !== queueID) {
+                    endpoint.requests.set(signature, { generation: endpoint.generation, queueID, reused: !!prior });
+                }
+            }
 
             that.MESSAGEQUEUE[ip][queueID]['attempt'] = ++that.MESSAGEQUEUE[ip][queueID]['attempt'];
             if (pending.attempt === 1 && pending.message.method === 'getPilot' && that.WIZ__USES_SIGNING(ip)) {
@@ -874,7 +944,8 @@ class Signifylights extends utils.Adapter {
             const onSend = err => {
                 if (err) {
                     const data = that.MESSAGEQUEUE[ip]?.[queueID];
-                    if (data) {
+                    if (data === pending && that.deviceEndpoints.get(ip) === endpoint) {
+                        data.endpointSends--;
                         data.sendFailed = true;
                         that.log.warn(`UDP ${realip}:${data.port} ${data.message.method}: send failed`);
                     }
@@ -907,9 +978,10 @@ class Signifylights extends utils.Adapter {
                   : data.sendFailed
                     ? 'send failure; no reply received'
                     : 'no reply received';
-            that.log.warn(`UDP ${realip}:${data.port} ${data.message.method}: retries exhausted; ${reason}`);
+            const lastAddress = data.attemptEndpoint?.address ?? realip;
+            that.log.warn(`UDP ${lastAddress}:${data.port} ${data.message.method}: retries exhausted; ${reason}`);
             that.WIZ__REMOVE_MESSAGE(ip, queueID);
-            if (!data.endpointReceived && !data.readback) {
+            if (!data.endpointReceived && !data.readback && data.attemptEndpoint === that.deviceEndpoints.get(ip)) {
                 that.WIZ__UPDATE_STATES(ip, { online: false });
             }
         }
@@ -1045,7 +1117,7 @@ class Signifylights extends utils.Adapter {
                             this.WIZ__SET_SIGNED_COLOR(ip);
                             void this.WIZ__REQUEST_SIGNED_READBACK(ip);
                         }
-                        if (!write.endpointReceived) {
+                        if (!write.endpointReceived && write.endpoint === this.deviceEndpoints.get(ip)) {
                             this.WIZ__UPDATE_STATES(ip, { online: false });
                         }
                     }
@@ -1074,15 +1146,15 @@ class Signifylights extends utils.Adapter {
             const signedParams = { ...params, sigTs };
             const hmac = createHmac('sha256', write.key).update(JSON.stringify(signedParams)).digest('base64');
             const buffer = Buffer.from(JSON.stringify({ method: 'setPilot', env: 'pro', params: signedParams, hmac }));
+            const endpoint = this.WIZ__ASSIGN_ADDRESS(ip, realip);
             this.SOCKETS[38899].send(buffer, 0, buffer.length, 38899, realip, err => {
-                if (err && isCurrent()) {
+                if (err && isCurrent() && this.deviceEndpoints.get(ip) === endpoint) {
                     this.log.warn(`UDP ${source} setPilot: signed send failed`);
                 }
             });
             write.firstSentAt ??= sigTs;
-            write.address = realip;
+            write.endpoint = endpoint;
             write.sentParams = params;
-            this.WIZ__ASSIGN_ADDRESS(ip, realip);
         } catch {
             if (isCurrent()) {
                 this.log.warn(`UDP ${source} setPilot: signed send failed; check the device address and UDP socket`);

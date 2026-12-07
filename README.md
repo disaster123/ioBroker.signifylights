@@ -83,8 +83,12 @@ silently ignores exact `test` connectivity probes and treats `firstBeat` as a
 passive announcement.
 A `syncPilot` push from an unexpected port can update reported state when its IP
 and MAC match a successful, correlated read for the current address assignment.
-A reassigned address requires a fresh read to establish that match. These pushes
-leave reachability and pending requests untouched and receive no acknowledgement.
+A reassigned address requires a fresh `getSystemConfig` sent on the current
+assignment and an explicit reply ID that has not been reused on that address.
+Legacy id-less and wildcard polls can still update polled state. UDP replies
+with identical addressing and request IDs can be indistinguishable after a move.
+An accepted off-port push leaves reachability and pending requests untouched and
+receives no acknowledgement.
 Dropped traffic from unexpected ports is logged at debug level with a rate limit
 and safe packet metadata. True silence retains the existing retry and offline behavior.
 
