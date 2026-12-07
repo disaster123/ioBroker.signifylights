@@ -33,7 +33,7 @@ function fixture() {
             ip: host, port: targetPort, attempt: 0, message: { method, id, params: { state: true } },
             message_buffer: Buffer.from('{}'),
             // These fixtures represent requests already eligible for replies on this endpoint.
-            attemptEndpoint: endpoint, firstEndpoint: endpoint, endpointSends: 1,
+            attemptEndpoint: endpoint, endpointSends: 1,
         };
         return key;
     }
