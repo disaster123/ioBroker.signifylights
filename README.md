@@ -83,10 +83,18 @@ silently ignores exact `test` connectivity probes and treats `firstBeat` as a
 passive announcement.
 A `syncPilot` push from an unexpected port can update reported state when its IP
 and MAC match a successful, correlated read for the current address assignment.
-A reassigned address requires a fresh `getSystemConfig` sent on the current
-assignment and an explicit reply ID that has not been reused on that address.
-Legacy id-less and wildcard polls can still update polled state. UDP replies
-with identical addressing and request IDs can be indistinguishable after a move.
+After reassignment, the adapter schedules one `getSystemConfig` query pinned to
+the new assignment, with at most two sends and at least 30 seconds between
+automatic queries for the same device. The device must echo the query's ID and
+report a valid MAC. A missing or id-less reply leaves off-port pushes disabled
+for that assignment. Ordinary startup and polling continue independently.
+
+Identity queries use IDs 8000–9999 once per address per adapter run, separate
+from ordinary `getSystemConfig` IDs. The adapter tracks at most 256 addresses and
+keeps their counters for the run. Off-port pushes stay disabled for assignments
+that need verification after a limit is reached. Legacy commands and polls keep
+their existing correlation rules. UDP replies with identical addressing and
+request IDs can still be indistinguishable after a move or restart.
 An accepted off-port push leaves reachability and pending requests untouched and
 receives no acknowledgement.
 Dropped traffic from unexpected ports is logged at debug level with a rate limit
