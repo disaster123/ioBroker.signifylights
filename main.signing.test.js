@@ -222,13 +222,11 @@ describe('WiZ signed UDP writes', () => {
             f.adapter.WIZ__GETPILOT(home1);
             await flush();
             f.receive({ method: 'getPilot', result: { sceneId: 0, ...status } });
-            if (status.sceneId !== 1) {
-                f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 1, ack: false });
-                await flush();
-                assert.equal(f.sends.at(-1).wire, signedWire({ sceneid: 1 }));
-                f.receive(signedReply());
-            }
+            f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 1, ack: false });
             f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 0, ack: false });
+            await flush();
+            assert.equal(f.sends.at(-1).wire, signedWire({ sceneid: 1 }));
+            f.receive(signedReply());
             await flush();
             assert.equal(f.sends.at(-1).wire, signedWire(expected));
             const before = f.updates.length;

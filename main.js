@@ -26,7 +26,6 @@ const SIGNED_READBACK_DELAY = 200;
 const SIGNED_READBACK_TIMEOUT = 2500;
 const SIGNED_COLOR_WAIT = 3500;
 const DEFAULT_STATIC_TEMP = 3000;
-const ALREADY_STATIC = Symbol('already static');
 const RGB_CHANNELS = ['r', 'g', 'b'];
 const PILOT_CHANNELS = [...RGB_CHANNELS, 'w', 'c'];
 const COLOR_FIELDS = [...PILOT_CHANNELS, 'sceneId', 'sceneid', 'temp', 'rgb', 'hsv', 'hsl', 'hex', 'hue'];
@@ -41,11 +40,11 @@ const UDP_DEBUG_INTERVAL = 60_000;
 /**
  * @typedef {{
  *   key: Buffer,
- *   params: Record<string, unknown> | (() => Record<string, unknown> | typeof ALREADY_STATIC | null | Promise<Record<string, unknown> | null>),
+ *   params: Record<string, unknown> | (() => Record<string, unknown> | null | Promise<Record<string, unknown> | null>),
  *   sentParams?: Record<string, unknown>,
  *   kind?: string,
- *   outcome: {success?: boolean, alreadyStatic?: boolean},
- *   dependency?: {success?: boolean, alreadyStatic?: boolean},
+ *   outcome: {success?: boolean},
+ *   dependency?: {success?: boolean},
  *   expiresAt: number,
  *   attempt: number,
  *   firstSentAt?: number,
@@ -70,6 +69,7 @@ const UDP_DEBUG_INTERVAL = 60_000;
  * @typedef {{
  *   observed: PilotColor, intent?: PilotColor, lastRgb?: {r: number, g: number, b: number},
  *   lastStatic?: {r: number, g: number, b: number} | {temp: number} | {w: number, c: number},
+ *   rgbObserved?: boolean,
  *   revision: number, guardUntil: number, readAfter: number, reconciling?: boolean,
  *   pendingReadback?: SignedReadback, readback?: SignedReadback, readTimer?: ioBroker.Timeout, readAt?: number
  * }} SignedColor
@@ -184,32 +184,58 @@ function mergePilotColor(previous, report) {
     };
 }
 
-function rememberStaticColor(color, snapshot, fromWrite = false) {
+function staticPilotParams(snapshot, includeMixed = false) {
     if (snapshot.sceneId > 0) {
         return;
     }
     const { r, g, b, w, c } = snapshot.channels;
     if (snapshot.temp > 0) {
         if (snapshot.white || (r === 0 && g === 0 && b === 0)) {
-            color.lastStatic = { temp: snapshot.temp };
+            return { temp: snapshot.temp };
         }
         return;
     }
     if (snapshot.white) {
         if (isColorChannel(w) && isColorChannel(c) && (w > 0 || c > 0)) {
-            color.lastStatic = { w, c };
+            return { w, c };
         }
         return;
     }
     if (![r, g, b].every(isColorChannel)) {
         return;
     }
-    if (!fromWrite || (w === undefined && c === undefined)) {
+    if (!(w > 0 || c > 0)) {
+        return { r, g, b };
+    }
+    if (includeMixed && isColorChannel(w) && isColorChannel(c)) {
+        return { r, g, b, w, c };
+    }
+}
+
+function rememberStaticColor(color, snapshot, fromWrite = false) {
+    if (RGB_CHANNELS.some(channel => snapshot.channels[channel] > 0)) {
+        color.rgbObserved = true;
+    }
+    if (snapshot.sceneId > 0) {
+        return;
+    }
+    const { r, g, b, w, c } = snapshot.channels;
+    if (
+        !snapshot.white &&
+        !(snapshot.temp > 0) &&
+        [r, g, b].every(isColorChannel) &&
+        (!fromWrite || (w === undefined && c === undefined))
+    ) {
         color.lastRgb = { r, g, b };
     }
-    if (!(w > 0 || c > 0)) {
-        // Black is a valid RGB baseline for channel edits, but can leave a lamp dark.
-        color.lastStatic = r || g || b ? { r, g, b } : undefined;
+    const params = staticPilotParams(snapshot);
+    if (params) {
+        const black = params.r === 0 && params.g === 0 && params.b === 0;
+        if (black && (fromWrite || snapshot.sceneId === 0)) {
+            color.rgbObserved = true;
+        }
+        // Black can be reapplied while static, but can leave a lamp dark when used to exit a scene.
+        color.lastStatic = black ? undefined : params;
     }
 }
 
@@ -1039,7 +1065,7 @@ class Signifylights extends utils.Adapter {
         }
         this.WIZ__EXPIRE_SIGNED_WRITES(ip, queue);
         let write = queue.pending.shift();
-        while (write?.dependency && !write.dependency.success && !write.dependency.alreadyStatic) {
+        while (write?.dependency && write.dependency.success !== true) {
             this.log.warn(`UDP ${ip}:38899 setPilot: skipped signed command because its prerequisite did not succeed`);
             write = queue.pending.shift();
         }
@@ -1073,12 +1099,6 @@ class Signifylights extends utils.Adapter {
             if (params) {
                 this.log.warn(`UDP ${ip}:38899 setPilot: expired signed command was not sent`);
             }
-            this.WIZ__FINISH_SIGNED_WRITE(ip, queue, false);
-            return;
-        }
-        if (params === ALREADY_STATIC) {
-            write.outcome.alreadyStatic = true;
-            void this.WIZ__REQUEST_SIGNED_READBACK(ip);
             this.WIZ__FINISH_SIGNED_WRITE(ip, queue, false);
             return;
         }
@@ -1465,20 +1485,18 @@ class Signifylights extends utils.Adapter {
                 () => {
                     const color = this.WIZ__SIGNED_COLOR(client_ip);
                     const current = color.intent || color.observed;
-                    if (
-                        !color.reconciling &&
-                        (current.sceneId === 0 ||
-                            current.white === true ||
-                            (color.intent && current.sceneId === undefined))
-                    ) {
-                        return ALREADY_STATIC;
+                    if (!color.reconciling) {
+                        const confirmedStatic = current.sceneId === 0 || !!color.intent;
+                        const params = staticPilotParams(current, confirmedStatic);
+                        const black = params?.r === 0 && params.g === 0 && params.b === 0 && !(params.w || params.c);
+                        if (params && (!black || confirmedStatic)) {
+                            return params;
+                        }
                     }
                     if (color.lastStatic) {
                         return color.lastStatic;
                     }
-                    return color.lastRgb || RGB_CHANNELS.some(channel => current.channels[channel] > 0)
-                        ? { r: 255, g: 255, b: 255 }
-                        : { temp: DEFAULT_STATIC_TEMP };
+                    return color.rgbObserved ? { r: 255, g: 255, b: 255 } : { temp: DEFAULT_STATIC_TEMP };
                 },
                 'scene',
             );
