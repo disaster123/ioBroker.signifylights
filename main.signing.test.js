@@ -238,24 +238,27 @@ describe('WiZ signed UDP writes', () => {
         }
     });
 
-    it('selects the most recent static color for signed scene zero and uses 3000 K when needed', async () => {
+    it('selects the most recent static color for signed scene zero and uses a non-black fallback', async () => {
         const rgb = { r: 100, g: 40, b: 1 };
         for (const [status, expected] of [
             [rgb, rgb],
             [{ temp: 4200, w: 17, c: 95 }, { temp: 4200 }],
             [{ temp: 2700, r: 0, g: 0, b: 0 }, { temp: 2700 }],
-            [{ r: 0, g: 0, b: 0 }, { temp: 3000 }],
-            [{ sceneId: 1, temp: 2700, ...rgb }, { temp: 3000 }],
+            [{ r: 0, g: 0, b: 0 }, { r: 255, g: 255, b: 255 }],
+            [{ sceneId: 1, temp: 2700, ...rgb }, { r: 255, g: 255, b: 255 }],
+            [{ sceneId: 1 }, { temp: 3000 }],
         ]) {
             const f = fixture();
             f.adapter.WIZ__GETPILOT(home1);
             await flush();
             f.receive({ method: 'getPilot', result: { sceneId: 0, ...status } });
-            f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 1, ack: false });
+            if (status.sceneId !== 1) {
+                f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 1, ack: false });
+                await flush();
+                assert.equal(f.sends.at(-1).wire, signedWire({ sceneid: 1 }));
+                f.receive(signedReply());
+            }
             f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 0, ack: false });
-            await flush();
-            assert.equal(f.sends.at(-1).wire, signedWire({ sceneid: 1 }));
-            f.receive(signedReply());
             await flush();
             assert.equal(f.sends.at(-1).wire, signedWire(expected));
             const before = f.updates.length;
