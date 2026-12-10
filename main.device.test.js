@@ -29,7 +29,7 @@ describe('Device module name validation', () => {
             await adapter.WIZ__INIT_DEVICE('192.0.2.1', 'Test light');
             assert.deepEqual(errors, []);
             assert.deepEqual(adapter.MESSAGEQUEUE['192.0.2.1'], {});
-            assert.deepEqual(adapter.timeoutList, { 1: true });
+            assert.deepEqual(adapter.timeoutList, new Set([1]));
         }
     });
 });

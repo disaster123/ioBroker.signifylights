@@ -91,11 +91,12 @@ after a move or restart. An accepted off-port push leaves reachability and pendi
 requests untouched and receives no acknowledgement.
 Dropped traffic from unexpected ports is logged at debug level with a rate limit
 and safe packet metadata. True silence retains the existing retry and offline behavior.
-For each device, the first unanswered status poll that exhausts its retries logs
-a warning, including at startup. Further unanswered polls during the same
-outage log at debug level. A validated device response or status push logs
-recovery once at info level. Command and protocol failures retain their
-diagnostic logging.
+Each device runs one regular status poll at a time. The first unanswered poll
+that exhausts its retries logs a warning, including at startup. Further
+unanswered polls during the same outage log at debug level. A validated device
+response or status push logs recovery once at info level and keeps an older
+poll from marking the device offline. Command and protocol failures retain
+their diagnostic logging.
 
 ## Changelog
 ### **WORK IN PROGRESS**
