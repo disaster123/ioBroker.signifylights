@@ -817,6 +817,11 @@ class Signifylights extends utils.Adapter {
             const hint =
                 body.code === -32602 || body.code === -32605 ? '; check the WiZ home key, host clock and command' : '';
             this.log.warn(`UDP ${source} setPilot: rejected ${reason}${hint}; retries stopped`);
+            if (changesColor(write.kind)) {
+                // Refresh the states from the lamp after the rejection, without adopting the rejected payload.
+                this.WIZ__SIGNED_COLOR(ip).revision++;
+                void this.WIZ__REQUEST_SIGNED_READBACK(ip);
+            }
         } else {
             this.WIZ__TRACE_SIGNED_WRITE(source, write, 'reply-authenticated-success');
             write.outcome.success = true;
@@ -1617,29 +1622,32 @@ class Signifylights extends utils.Adapter {
      * @param {string} ip Configured device address
      * @param {string[]} required Channels needed to construct the command
      * @param {'rgb' | 'hue' | 'white'} transition Color control requesting the channels
-     * @returns {Promise<Record<string, number> | undefined>} Available channel values
+     * @returns {Promise<{channels: Record<string, number>, fromScene?: boolean} | undefined>} Channels and mode context
      */
     async WIZ__REQUIRE_SIGNED_CHANNELS(ip, required, transition) {
         const color = this.WIZ__SIGNED_COLOR(ip);
-        /** @returns {Record<string, number> | undefined} Available channel values */
+        /** @returns {{channels: Record<string, number>, fromScene?: boolean} | undefined} Channels and mode context */
         const available = () => {
             const current = color.intent || color.observed;
             if ((current.sceneId ?? 0) > 0) {
                 if (color.reconciling) {
                     return;
                 }
-                if (transition === 'white') {
-                    return color.lastWhite ?? { w: 0, c: 0 };
-                }
-                return color.lastRgb ?? (transition === 'rgb' ? { r: 0, g: 0, b: 0 } : undefined);
+                const channels =
+                    transition === 'white'
+                        ? (color.lastWhite ?? { w: 0, c: 0 })
+                        : (color.lastRgb ?? (transition === 'rgb' ? { r: 0, g: 0, b: 0 } : undefined));
+                return channels ? { channels, fromScene: true } : undefined;
             }
             if (transition === 'rgb' && current.white === true && !color.reconciling) {
                 // Remembered RGB is only a starting point for a deliberate mode switch.
-                return color.lastRgb || { r: 0, g: 0, b: 0 };
+                return { channels: color.lastRgb || { r: 0, g: 0, b: 0 } };
             }
             const { channels } = current;
             const reconciling = color.reconciling && performance.now() >= color.readAfter;
-            return !reconciling && required.every(channel => isColorChannel(channels[channel])) ? channels : undefined;
+            return !reconciling && required.every(channel => isColorChannel(channels[channel]))
+                ? { channels }
+                : undefined;
         };
         const known = available();
         if (known) {
@@ -1690,7 +1698,12 @@ class Signifylights extends utils.Adapter {
                         this.log.warn(`Cannot set color channel for ${client_ip}: companion channels are unknown`);
                         return null;
                     }
-                    const channels = { ...known, [changedChannel]: changedValue };
+                    const channels = { ...known.channels, [changedChannel]: changedValue };
+                    if (known.fromScene && changedValue === 0 && required.every(channel => channels[channel] === 0)) {
+                        this.log.debug(`Cannot leave scene for ${client_ip}: requested color channels are all zero`);
+                        void this.WIZ__REQUEST_SIGNED_READBACK(client_ip);
+                        return null;
+                    }
                     if (rgbWrite) {
                         return { r: channels.r, g: channels.g, b: channels.b };
                     }
@@ -1779,7 +1792,7 @@ class Signifylights extends utils.Adapter {
             ? await this.WIZ__REQUIRE_SIGNED_CHANNELS(client_ip, RGB_CHANNELS, 'hue')
             : undefined;
         const rgb = signed
-            ? RGB_CHANNELS.map(channel => (awaitedChannels || {})[channel])
+            ? RGB_CHANNELS.map(channel => awaitedChannels?.channels[channel])
             : (await Promise.all(['led.r', 'led.g', 'led.b'].map(key => this.WIZ__GET_IOB_STATE(client_ip, key)))).map(
                   state => state?.val,
               );
