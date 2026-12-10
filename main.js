@@ -34,7 +34,7 @@ const UDP_DEBUG_INTERVAL = 60_000;
 
 /* eslint-disable jsdoc/check-tag-names -- checkJs needs standalone type declarations. */
 /**
- * @typedef {{address: string, mac?: string}} DeviceEndpoint
+ * @typedef {{address: string, mac?: string, responseCount: number}} DeviceEndpoint
  */
 /**
  * @typedef {{
@@ -222,6 +222,7 @@ class Signifylights extends utils.Adapter {
         /** @type {Map<string, DeviceEndpoint>} */
         this.deviceEndpoints = new Map();
         /* eslint-enable jsdoc/check-tag-names */
+        this.offlinePollDevices = new Set();
         this.udpDebugLogTimes = new Map();
         this.stopping = false;
         this.ipmap = {}; // Resolved source address to configured device.
@@ -264,7 +265,7 @@ class Signifylights extends utils.Adapter {
             }
         }
         // A new assignment gets fresh send evidence and starts without a learned MAC.
-        const endpoint = { address };
+        const endpoint = { address, responseCount: 0 };
         this.deviceEndpoints.set(device, endpoint);
         this.ipmap[address] = device;
         return endpoint;
@@ -279,6 +280,13 @@ class Signifylights extends utils.Adapter {
         const write = this.signedWrites.get(device)?.active;
         if (write) {
             write.endpointReceived = false;
+        }
+    }
+
+    WIZ__CONFIRM_REACHABILITY(device, endpoint) {
+        endpoint.responseCount++;
+        if (this.offlinePollDevices.delete(device)) {
+            this.log.info(`UDP ${device}: device reachable again at ${endpoint.address}`);
         }
     }
 
@@ -391,6 +399,14 @@ class Signifylights extends utils.Adapter {
         }
         if (method === 'syncPilot' && push) {
             if (current && Object.hasOwn(this.MESSAGEQUEUE, objid)) {
+                if (
+                    validatedPilotPush(msg.params) &&
+                    (!current.mac ||
+                        !Object.hasOwn(msg.params, 'mac') ||
+                        current.mac === normalizeDeviceMac(msg.params.mac))
+                ) {
+                    this.WIZ__CONFIRM_REACHABILITY(objid, current);
+                }
                 this.WIZ__RECEIVE_SYNC_PILOT(objid, client, msg.params, true);
             }
             return;
@@ -467,6 +483,7 @@ class Signifylights extends utils.Adapter {
             this.log.warn(`UDP ${source} ${method}: invalid result; pending request retained`);
             return;
         }
+        this.WIZ__CONFIRM_REACHABILITY(objid, current);
         const signedSnapshot = signedDevice && method === 'getPilot' && !rejected;
         const color = signedSnapshot ? this.WIZ__SIGNED_COLOR(objid) : undefined;
         const isCurrent = data => data.colorRevision === color?.revision && data.colorSentAt >= (color?.readAfter ?? 0);
@@ -572,6 +589,7 @@ class Signifylights extends utils.Adapter {
             return;
         }
 
+        this.WIZ__CONFIRM_REACHABILITY(ip, write.endpoint);
         this.WIZ__UPDATE_STATES(ip, { online: true });
         if (hasError || !body.success) {
             const reason = hasError ? `code=${body.code}` : 'success=false';
@@ -832,6 +850,7 @@ class Signifylights extends utils.Adapter {
             sendFailed: false,
             idlessBlocked: false,
             readback,
+            passivePoll: method === 'getPilot' && !readback,
             message: {
                 method: method,
                 id: id,
@@ -876,6 +895,7 @@ class Signifylights extends utils.Adapter {
             if (pending.attemptEndpoint !== endpoint) {
                 pending.attemptEndpoint = endpoint;
                 pending.endpointSends = 0;
+                pending.endpointResponseCount = endpoint.responseCount;
             }
             pending.endpointSends++;
 
@@ -928,7 +948,31 @@ class Signifylights extends utils.Adapter {
                     ? 'send failure; no reply received'
                     : 'no reply received';
             const lastAddress = data.attemptEndpoint?.address ?? realip;
-            that.log.warn(`UDP ${lastAddress}:${data.port} ${data.message.method}: retries exhausted; ${reason}`);
+            const message = `UDP ${lastAddress}:${data.port} ${data.message.method}: retries exhausted; ${reason}`;
+            if (
+                data.passivePoll &&
+                !data.replyReceived &&
+                !data.endpointReceived &&
+                !data.sendFailed &&
+                data.endpointSends > 0
+            ) {
+                const endpoint = that.deviceEndpoints.get(ip);
+                // A poll against an old assignment or already in flight when the lamp responded
+                // cannot start a new offline episode.
+                if (
+                    data.attemptEndpoint === endpoint &&
+                    lastAddress === realip &&
+                    data.endpointResponseCount === endpoint?.responseCount &&
+                    !that.offlinePollDevices.has(ip)
+                ) {
+                    that.offlinePollDevices.add(ip);
+                    that.log.warn(message);
+                } else {
+                    that.log.debug(message);
+                }
+            } else {
+                that.log.warn(message);
+            }
             that.WIZ__REMOVE_MESSAGE(ip, queueID);
             if (!data.endpointReceived && !data.readback && data.attemptEndpoint === that.deviceEndpoints.get(ip)) {
                 that.WIZ__UPDATE_STATES(ip, { online: false });
@@ -1464,6 +1508,7 @@ class Signifylights extends utils.Adapter {
                 color.readback?.resolve();
             }
             this.signedColors.clear();
+            this.offlinePollDevices.clear();
             for (const i in this.SOCKETS) {
                 this.SOCKETS[i].close();
                 this.ISONLINE[i] = false;
@@ -1553,7 +1598,8 @@ class Signifylights extends utils.Adapter {
         try {
             const deviceId = ip.replace(/\./g, '_');
             this.MESSAGEQUEUE[ip] = Object.fromEntries(
-                Object.entries(this.MESSAGEQUEUE[ip] || {}).filter(([, data]) => data.readback),
+                // Let polls finish their retries while minimal device setup is retried.
+                Object.entries(this.MESSAGEQUEUE[ip] || {}).filter(([, data]) => data.readback || data.passivePoll),
             );
             this.log.debug(`-> CREATE Device: ${deviceId}`);
 
