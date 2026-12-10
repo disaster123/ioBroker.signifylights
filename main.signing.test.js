@@ -163,6 +163,44 @@ describe('WiZ signed UDP writes', () => {
         assert.deepEqual(f.updates.at(-1).rgb, [100, 0, 0]);
     });
 
+    it('switches from Ocean with a cold white channel and no remembered white pair', async () => {
+        const f = fixture({ polling_intervall: 0, register_devices: false });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 1, ack: false });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.c', { val: 100, ack: false });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.w', { val: 25, ack: false });
+        await flush();
+        assert.deepEqual(f.sends.map(({ wire }) => wire), [signedWire({ sceneid: 1 })]);
+        f.receive(signedReply());
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ w: 0, c: 100 }));
+        f.receive(signedReply());
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ w: 25, c: 100 }));
+        f.receive(signedReply());
+        assert.ok(f.updates.every(update => update.online === true));
+        now += 200;
+        f.readbacks[0]();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, w: 25, c: 100 } });
+        assert.deepEqual(f.updates.at(-1), { address: home1, sceneId: 0, w: 25, c: 100 });
+    });
+
+    it('uses the last static white pair for a warm white edit during a scene', async () => {
+        const f = fixture();
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, temp: 3400, w: 80, c: 30 } });
+        f.adapter.WIZ__SET_SCENE(home1, 1);
+        await flush();
+        f.receive(signedReply());
+        now += 200;
+        f.readbacks[0]();
+        // Animation reports can include all the color channels without repeating the scene.
+        f.receive({ method: 'getPilot', result: { r: 0, g: 240, b: 99, w: 10, c: 200 } });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.w', { val: 100, ack: false });
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ w: 100, c: 30 }, key1, timestamp + 1));
+    });
+
     it('uses the last static RGB for scene channel edits even when animation reports omit the scene', async () => {
         const f = fixture();
         f.adapter.WIZ__GETPILOT(home1);

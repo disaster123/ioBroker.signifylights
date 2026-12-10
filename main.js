@@ -68,6 +68,7 @@ const UDP_DEBUG_INTERVAL = 60_000;
 /**
  * @typedef {{
  *   observed: PilotColor, intent?: PilotColor, lastRgb?: {r: number, g: number, b: number},
+ *   lastWhite?: {w: number, c: number},
  *   lastStatic?: {r: number, g: number, b: number} | {temp: number} | {w: number, c: number},
  *   rgbObserved?: boolean,
  *   revision: number, guardUntil: number, readAfter: number, reconciling?: boolean,
@@ -209,6 +210,13 @@ function staticPilotParams(snapshot, includeMixed = false) {
     }
     if (includeMixed && isColorChannel(w) && isColorChannel(c)) {
         return { r, g, b, w, c };
+    }
+}
+
+function rememberWhite(color, snapshot) {
+    const { w, c } = snapshot.channels;
+    if (!(snapshot.sceneId > 0) && isColorChannel(w) && isColorChannel(c)) {
+        color.lastWhite = { w, c };
     }
 }
 
@@ -702,13 +710,13 @@ class Signifylights extends utils.Adapter {
 
         const baseline = color.intent || color.observed;
         const reportedScene = snapshot.sceneId;
+        const reportsEffect = report.speed > 0 || Object.hasOwn(report, 'schdPsetId');
         if (reportedScene === undefined && (baseline.sceneId ?? 0) > 0) {
             // Scene reports can carry both RGB and temperature. A queried white-only
             // snapshot without effect markers is stronger evidence than a partial push.
             const whiteSnapshot =
                 !pushed &&
-                !(report.speed > 0) &&
-                !Object.hasOwn(report, 'schdPsetId') &&
+                !reportsEffect &&
                 (snapshot.white ||
                     (snapshot.temp > 0 && RGB_CHANNELS.every(channel => snapshot.channels[channel] === 0)));
             if (whiteSnapshot) {
@@ -745,6 +753,9 @@ class Signifylights extends utils.Adapter {
             }
         }
         color.observed = mergePilotColor(color.observed, snapshot);
+        if ((reportedScene === 0 || !reportsEffect) && ('w' in snapshot.channels || 'c' in snapshot.channels)) {
+            rememberWhite(color, color.observed);
+        }
         if (snapshot.white || snapshot.temp > 0 || RGB_CHANNELS.some(channel => channel in snapshot.channels)) {
             rememberStaticColor(color, color.observed);
         }
@@ -778,6 +789,7 @@ class Signifylights extends utils.Adapter {
         }
         color.intent = params ? pilotColor(params, true) : undefined;
         if (color.intent) {
+            rememberWhite(color, color.intent);
             rememberStaticColor(color, color.intent, true);
         }
         color.revision++;
@@ -1281,19 +1293,24 @@ class Signifylights extends utils.Adapter {
     /**
      * @param {string} ip Configured device address
      * @param {string[]} required Channels needed to construct the command
-     * @param {'channel' | 'hue'} [rgbTransition] RGB control requesting the channels
+     * @param {'rgb' | 'hue' | 'white'} transition Color control requesting the channels
+     * @returns {Promise<Record<string, number> | undefined>} Available channel values
      */
-    async WIZ__REQUIRE_SIGNED_CHANNELS(ip, required, rgbTransition) {
+    async WIZ__REQUIRE_SIGNED_CHANNELS(ip, required, transition) {
         const color = this.WIZ__SIGNED_COLOR(ip);
+        /** @returns {Record<string, number> | undefined} Available channel values */
         const available = () => {
             const current = color.intent || color.observed;
-            if (rgbTransition && (current.sceneId ?? 0) > 0) {
-                if (!color.reconciling) {
-                    return color.lastRgb ?? (rgbTransition === 'channel' ? { r: 0, g: 0, b: 0 } : undefined);
+            if ((current.sceneId ?? 0) > 0) {
+                if (color.reconciling) {
+                    return;
                 }
-                return;
+                if (transition === 'white') {
+                    return color.lastWhite ?? { w: 0, c: 0 };
+                }
+                return color.lastRgb ?? (transition === 'rgb' ? { r: 0, g: 0, b: 0 } : undefined);
             }
-            if (rgbTransition === 'channel' && current.white === true && !color.reconciling) {
+            if (transition === 'rgb' && current.white === true && !color.reconciling) {
                 // Remembered RGB is only a starting point for a deliberate mode switch.
                 return color.lastRgb || { r: 0, g: 0, b: 0 };
             }
@@ -1344,7 +1361,7 @@ class Signifylights extends utils.Adapter {
                     const known = await this.WIZ__REQUIRE_SIGNED_CHANNELS(
                         client_ip,
                         required,
-                        rgbWrite ? 'channel' : undefined,
+                        rgbWrite ? 'rgb' : 'white',
                     );
                     if (!known) {
                         this.log.warn(`Cannot set color channel for ${client_ip}: companion channels are unknown`);
