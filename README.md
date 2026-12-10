@@ -101,6 +101,12 @@ after a move or restart. An accepted off-port push leaves reachability and pendi
 requests untouched and receives no acknowledgement.
 Dropped traffic from unexpected ports is logged at debug level with a rate limit
 and safe packet metadata. True silence retains the existing retry and offline behavior.
+Each device runs one regular status poll at a time. The first unanswered poll
+that exhausts its retries logs a warning, including at startup. Further
+unanswered polls during the same outage log at debug level. A validated device
+response or status push logs recovery once at info level and keeps an older
+poll from marking the device offline. Command and protocol failures retain
+their diagnostic logging.
 
 ## Changelog
 ### **WORK IN PROGRESS**
@@ -110,6 +116,7 @@ and safe packet metadata. True silence retains the existing retry and offline be
 - (disaster123) Reduced WiZ startup log noise and accepted validated status pushes from unexpected UDP ports. (#153)
 - (disaster123) Fixed signed WiZ scene exits through individual RGB and white channel writes and the Color (scene 0) control. (#156)
 - (disaster123) Kept active scenes running on all-zero channel edits and refreshed reported states after signed color rejections. (#156)
+- (disaster123) Log one periodic status polling warning per device outage and an info message on recovery. (#158)
 
 ### 1.0.2 (2026-09-13)
 - (disaster123) Hue changes now preserve the current saturation and brightness.

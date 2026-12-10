@@ -16,10 +16,14 @@ function fixture() {
     const adapter = createAdapter({});
     const warnings = [];
     const debug = [];
+    const info = [];
     const updates = [];
     const sends = [];
     const timers = [];
-    adapter.log = { warn: value => warnings.push(value), debug: value => debug.push(value), error: value => warnings.push(value) };
+    adapter.log = {
+        warn: value => warnings.push(value), debug: value => debug.push(value),
+        info: value => info.push(value), error: value => warnings.push(value),
+    };
     adapter.MESSAGEQUEUE[host] = {};
     const endpoint = adapter.WIZ__ASSIGN_ADDRESS(host, host);
     adapter.getIP = async () => host;
@@ -45,7 +49,13 @@ function fixture() {
             await adapter.WIZ__SEND_MESSAGE(host, key, adapter);
         }
     };
-    return { adapter, warnings, debug, updates, sends, timers, pending, receive, exhaust };
+    const startPoll = async () => {
+        const existing = new Set(Object.keys(adapter.MESSAGEQUEUE[host]));
+        adapter.WIZ__GETPILOT(host);
+        await new Promise(setImmediate);
+        return Object.keys(adapter.MESSAGEQUEUE[host]).find(key => !existing.has(key));
+    };
+    return { adapter, warnings, debug, info, updates, sends, timers, pending, receive, exhaust, startPoll };
 }
 
 describe('UDP response handling', () => {
@@ -131,6 +141,61 @@ describe('UDP response handling', () => {
         assert.equal(f.sends.length, f.adapter.maxAttempt);
         assert.deepEqual(f.updates, [{ online: false }]);
         assert.match(f.warnings.join(), /retries exhausted; no reply received/);
+    });
+
+    it('warns once for silent polls, logs recovery once, and warns again on the next outage', async () => {
+        const f = fixture();
+        const silentPoll = /getPilot: retries exhausted; no reply received/;
+        await f.exhaust(await f.startPoll());
+        await f.exhaust(await f.startPoll());
+        assert.equal(f.sends.length, 2 * f.adapter.maxAttempt);
+        assert.deepEqual(f.updates, [{ online: false }, { online: false }]);
+        assert.equal(f.warnings.filter(value => silentPoll.test(value)).length, 1);
+        assert.equal(f.debug.filter(value => silentPoll.test(value)).length, 1);
+
+        const pending = await f.startPoll();
+        f.receive({ method: 'syncPilot', params: { state: true } }, { address: host, port: startupPort });
+        f.receive({ method: 'getSystemConfig', id: 4321, result: { mac: deviceMac } }, { address: host, port: 38900 });
+        assert.deepEqual(f.info, []);
+        assert.match(f.warnings.at(-1), /unmatched reply/);
+        f.receive({ method: 'syncPilot', params: { state: true } }, { address: host, port: 38900 });
+        f.receive({ method: 'syncPilot', params: { state: true } }, { address: host, port: 38900 });
+        assert.equal(f.info.length, 1);
+        assert.match(f.info[0], /device reachable again/);
+        const updatesAfterRecovery = f.updates.length;
+        await f.exhaust(pending);
+        assert.equal(f.updates.length, updatesAfterRecovery);
+        assert.equal(f.warnings.filter(value => silentPoll.test(value)).length, 1);
+
+        await f.exhaust(await f.startPoll());
+        assert.equal(f.warnings.filter(value => silentPoll.test(value)).length, 2);
+    });
+
+    it('lets an initially unavailable device finish polling retries during minimal setup', async () => {
+        const f = fixture();
+        f.adapter.config = { polling_intervall: 30 };
+        f.adapter.getStateAsync = async () => null;
+        f.adapter.extendObjectAsync = async () => {};
+        f.adapter.WIZ__GETSYSTEMCONFIG = () => {};
+        const poller = [];
+        f.adapter.setInterval = (callback, _delay, address) => {
+            poller.push(() => callback(address));
+            return poller.length;
+        };
+        await f.adapter.WIZ__INIT_DEVICE(host, 'Lamp');
+        await new Promise(setImmediate);
+        const [first] = Object.keys(f.adapter.MESSAGEQUEUE[host]);
+        assert.ok(first);
+
+        await f.adapter.WIZ__INIT_DEVICE(host, 'Lamp');
+        await new Promise(setImmediate);
+        assert.deepEqual(Object.keys(f.adapter.MESSAGEQUEUE[host]), [first]);
+        assert.equal(poller.length, 1);
+        await f.exhaust(first);
+        assert.equal(f.sends.length, f.adapter.maxAttempt);
+        assert.equal(f.warnings.length, 1);
+        assert.match(f.warnings[0], /getPilot: retries exhausted; no reply received/);
+        assert.deepEqual(f.info, []);
     });
 
     it('distinguishes send failures from silence without logging raw errors', async () => {
