@@ -283,8 +283,10 @@ class Signifylights extends utils.Adapter {
 
         this.MESSAGEID = 1000;
 
-        this.POLLER = null;
-        this.timeoutList = {};
+        /** @type {Map<string, ioBroker.Interval>} */
+        this.pollers = new Map();
+        /** @type {Set<ioBroker.Timeout>} */
+        this.timeoutList = new Set();
 
         this.on('ready', this.onReady.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
@@ -335,8 +337,19 @@ class Signifylights extends utils.Adapter {
         }
     }
 
-    WIZ__CONFIRM_REACHABILITY(device, endpoint) {
+    /**
+     * @param {string} device Configured device address
+     * @param {DeviceEndpoint} endpoint Validated endpoint
+     * @param {Record<string, unknown>} [report] State update when the caller has not already refreshed online status
+     */
+    WIZ__CONFIRM_REACHABILITY(device, endpoint, report) {
         endpoint.responseCount++;
+        if (report) {
+            if ('online' in report) {
+                report.online = true;
+            }
+            this.WIZ__UPDATE_STATES(device, report);
+        }
         if (this.offlinePollDevices.delete(device)) {
             this.log.info(`UDP ${device}: device reachable again at ${endpoint.address}`);
         }
@@ -414,7 +427,7 @@ class Signifylights extends utils.Adapter {
                     // Copy only validated telemetry. A push cannot set identity or reachability.
                     const report = validatedPilotPush(msg.params);
                     if (report) {
-                        this.WIZ__RECEIVE_SYNC_PILOT(objid, client, report, false);
+                        this.WIZ__RECEIVE_SYNC_PILOT(objid, client, report);
                         this.WIZ__LOG_UNEXPECTED_PORT(source, method, envelope, 'state push accepted');
                         return;
                     }
@@ -451,15 +464,7 @@ class Signifylights extends utils.Adapter {
         }
         if (method === 'syncPilot' && push) {
             if (current && Object.hasOwn(this.MESSAGEQUEUE, objid)) {
-                if (
-                    validatedPilotPush(msg.params) &&
-                    (!current.mac ||
-                        !Object.hasOwn(msg.params, 'mac') ||
-                        current.mac === normalizeDeviceMac(msg.params.mac))
-                ) {
-                    this.WIZ__CONFIRM_REACHABILITY(objid, current);
-                }
-                this.WIZ__RECEIVE_SYNC_PILOT(objid, client, msg.params, true);
+                this.WIZ__RECEIVE_SYNC_PILOT(objid, client, msg.params, current);
             }
             return;
         }
@@ -518,7 +523,7 @@ class Signifylights extends utils.Adapter {
             }
         }
         const blocked = !hasID && !pollSnapshot && candidates.some(([, data]) => data.idlessBlocked);
-        if (matches.length === 0 || ambiguous || blocked) {
+        if (!current || matches.length === 0 || ambiguous || blocked) {
             const reason = ambiguous
                 ? 'ambiguous reply'
                 : blocked
@@ -535,7 +540,6 @@ class Signifylights extends utils.Adapter {
             this.log.warn(`UDP ${source} ${method}: invalid result; pending request retained`);
             return;
         }
-        this.WIZ__CONFIRM_REACHABILITY(objid, current);
         const signedSnapshot = signedDevice && method === 'getPilot' && !rejected;
         const color = signedSnapshot ? this.WIZ__SIGNED_COLOR(objid) : undefined;
         const isCurrent = data => data.colorRevision === color?.revision && data.colorSentAt >= (color?.readAfter ?? 0);
@@ -548,15 +552,19 @@ class Signifylights extends utils.Adapter {
             }
         }
         if (rejected) {
+            // Legacy replies have already refreshed online status above.
+            this.WIZ__CONFIRM_REACHABILITY(objid, current, signedDevice ? { online: true } : undefined);
             this.log.warn(`UDP ${source} ${method}${detail}; retries stopped`);
         } else if (['getPilot', 'getSystemConfig'].includes(method)) {
             const mac = normalizeDeviceMac(msg.result.mac);
-            if (standardPort && current && mac) {
+            if (standardPort && mac) {
                 current.mac = mac;
             }
-            this.WIZ__UPDATE_STATES(objid, result);
+            this.WIZ__CONFIRM_REACHABILITY(objid, current, result);
         } else if (method === 'registration') {
-            this.WIZ__UPDATE_STATES(objid, { ip: client.address });
+            this.WIZ__CONFIRM_REACHABILITY(objid, current, { ip: client.address });
+        } else {
+            this.WIZ__CONFIRM_REACHABILITY(objid, current);
         }
     }
 
@@ -570,13 +578,27 @@ class Signifylights extends utils.Adapter {
         }
     }
 
-    WIZ__RECEIVE_SYNC_PILOT(objid, client, params, expectedEndpoint) {
+    /**
+     * @param {string} objid Configured device address
+     * @param client UDP source
+     * @param params Reported pilot state
+     * @param {DeviceEndpoint} [endpoint] Current assignment for an expected source port
+     */
+    WIZ__RECEIVE_SYNC_PILOT(objid, client, params, endpoint) {
         const report = this.WIZ__USES_SIGNING(objid)
             ? this.WIZ__SIGNED_PILOT_REPORT(objid, params, true, true)
             : params;
-        this.WIZ__UPDATE_STATES(objid, report, expectedEndpoint);
-        if (!expectedEndpoint) {
+        if (!endpoint) {
+            this.WIZ__UPDATE_STATES(objid, report, false);
             return;
+        }
+        if (
+            validatedPilotPush(params) &&
+            (!endpoint.mac || !Object.hasOwn(params, 'mac') || endpoint.mac === normalizeDeviceMac(params.mac))
+        ) {
+            this.WIZ__CONFIRM_REACHABILITY(objid, endpoint, report);
+        } else {
+            this.WIZ__UPDATE_STATES(objid, report);
         }
         const message = Buffer.from(JSON.stringify({ method: 'syncPilot', result: { mac: this.MAC } }));
         const onSend = err => {
@@ -598,7 +620,8 @@ class Signifylights extends utils.Adapter {
             !queue ||
             !write ||
             write.firstSentAt === undefined ||
-            write.endpoint?.address !== client.address ||
+            !write.endpoint ||
+            write.endpoint.address !== client.address ||
             write.endpoint !== this.deviceEndpoints.get(ip) ||
             client.port !== 38899 ||
             Object.hasOwn(msg, 'id')
@@ -641,8 +664,7 @@ class Signifylights extends utils.Adapter {
             return;
         }
 
-        this.WIZ__CONFIRM_REACHABILITY(ip, write.endpoint);
-        this.WIZ__UPDATE_STATES(ip, { online: true });
+        this.WIZ__CONFIRM_REACHABILITY(ip, write.endpoint, { online: true });
         if (hasError || !body.success) {
             const reason = hasError ? `code=${body.code}` : 'success=false';
             const hint =
@@ -923,6 +945,10 @@ class Signifylights extends utils.Adapter {
         if (this.stopping) {
             return;
         }
+        const passivePoll = method === 'getPilot' && id === 0 && !readback;
+        if (passivePoll && Object.values(this.MESSAGEQUEUE[ip] || {}).some(data => data.passivePoll)) {
+            return;
+        }
         const queueID = randomUUID();
         const data = {
             ip: ip,
@@ -933,7 +959,7 @@ class Signifylights extends utils.Adapter {
             sendFailed: false,
             idlessBlocked: false,
             readback,
-            passivePoll: method === 'getPilot' && !readback,
+            passivePoll,
             message: {
                 method: method,
                 id: id,
@@ -955,11 +981,14 @@ class Signifylights extends utils.Adapter {
         if (that.stopping || !that.MESSAGEQUEUE[ip]?.[queueID]) {
             return;
         }
-        const request = that.MESSAGEQUEUE[ip][queueID];
+        const pending = that.MESSAGEQUEUE[ip][queueID];
+        const maxAttempt = pending.readback ? 2 : that.maxAttempt;
         const realip =
-            (request.readback && that.deviceEndpoints.get(ip)?.address) ||
-            (await that.getIP(ip).catch(() => undefined));
-        if (that.stopping || that.MESSAGEQUEUE[ip]?.[queueID] !== request) {
+            pending.passivePoll && pending.attempt >= maxAttempt
+                ? (pending.attemptEndpoint?.address ?? ip)
+                : (pending.readback && that.deviceEndpoints.get(ip)?.address) ||
+                  (await that.getIP(ip).catch(() => undefined));
+        if (that.stopping || that.MESSAGEQUEUE[ip]?.[queueID] !== pending) {
             return;
         }
         if (!realip) {
@@ -967,13 +996,7 @@ class Signifylights extends utils.Adapter {
             that.WIZ__REMOVE_MESSAGE(ip, queueID);
             return;
         }
-        const pending = that.MESSAGEQUEUE[ip]?.[queueID];
-        const maxAttempt = pending.readback ? 2 : that.maxAttempt;
-        if (
-            ip in that.MESSAGEQUEUE &&
-            queueID in that.MESSAGEQUEUE[ip] &&
-            that.MESSAGEQUEUE[ip][queueID]['attempt'] < maxAttempt
-        ) {
+        if (pending.attempt < maxAttempt) {
             const endpoint = that.WIZ__ASSIGN_ADDRESS(ip, realip);
             if (pending.attemptEndpoint !== endpoint) {
                 pending.attemptEndpoint = endpoint;
@@ -982,17 +1005,15 @@ class Signifylights extends utils.Adapter {
             }
             pending.endpointSends++;
 
-            that.MESSAGEQUEUE[ip][queueID]['attempt'] = ++that.MESSAGEQUEUE[ip][queueID]['attempt'];
+            pending.attempt++;
             if (pending.attempt === 1 && pending.message.method === 'getPilot' && that.WIZ__USES_SIGNING(ip)) {
                 // A late reply to an earlier attempt still belongs to the revision first queried.
                 pending.colorRevision = that.WIZ__SIGNED_COLOR(ip).revision;
                 pending.colorSentAt = performance.now();
             }
 
-            that.log.debug(
-                `Nachricht ${queueID} gesendet -> ${ip} ${realip} Versuch: ${that.MESSAGEQUEUE[ip][queueID]['attempt']}`,
-            );
-            const { message_buffer: buffer, port } = that.MESSAGEQUEUE[ip][queueID];
+            that.log.debug(`Nachricht ${queueID} gesendet -> ${ip} ${realip} Versuch: ${pending.attempt}`);
+            const { message_buffer: buffer, port } = pending;
             const onSend = err => {
                 if (err) {
                     const data = that.MESSAGEQUEUE[ip]?.[queueID];
@@ -1010,19 +1031,23 @@ class Signifylights extends utils.Adapter {
             }
 
             const timeoutid = that.setTimeout(function () {
+                that.timeoutList.delete(timeoutid);
                 that.WIZ__SEND_MESSAGE(ip, queueID, that);
-                delete that.timeoutList[timeoutid];
             }, that.sendTimeout);
-            if (!timeoutid) {
+            if (timeoutid) {
+                that.timeoutList.add(timeoutid);
+            } else {
                 that.log.error('ERROR ERROR NO timeoutid returned');
             }
-            that.timeoutList[timeoutid] = true;
-        } else if (
-            ip in that.MESSAGEQUEUE &&
-            queueID in that.MESSAGEQUEUE[ip] &&
-            that.MESSAGEQUEUE[ip][queueID]['attempt'] >= maxAttempt
-        ) {
-            const data = that.MESSAGEQUEUE[ip][queueID];
+        } else {
+            const data = pending;
+            const endpoint = that.deviceEndpoints.get(ip);
+            // A response since the first attempt on this assignment supersedes the whole passive poll.
+            const canMarkOffline =
+                !data.endpointReceived &&
+                !data.readback &&
+                data.attemptEndpoint === endpoint &&
+                (!data.passivePoll || (endpoint && data.endpointResponseCount === endpoint.responseCount));
             const reason = data.replyReceived
                 ? 'no matching reply (device replied)'
                 : data.endpointReceived
@@ -1039,15 +1064,7 @@ class Signifylights extends utils.Adapter {
                 !data.sendFailed &&
                 data.endpointSends > 0
             ) {
-                const endpoint = that.deviceEndpoints.get(ip);
-                // A poll against an old assignment or already in flight when the lamp responded
-                // cannot start a new offline episode.
-                if (
-                    data.attemptEndpoint === endpoint &&
-                    lastAddress === realip &&
-                    data.endpointResponseCount === endpoint?.responseCount &&
-                    !that.offlinePollDevices.has(ip)
-                ) {
+                if (canMarkOffline && !that.offlinePollDevices.has(ip)) {
                     that.offlinePollDevices.add(ip);
                     that.log.warn(message);
                 } else {
@@ -1057,7 +1074,7 @@ class Signifylights extends utils.Adapter {
                 that.log.warn(message);
             }
             that.WIZ__REMOVE_MESSAGE(ip, queueID);
-            if (!data.endpointReceived && !data.readback && data.attemptEndpoint === that.deviceEndpoints.get(ip)) {
+            if (canMarkOffline) {
                 that.WIZ__UPDATE_STATES(ip, { online: false });
             }
         }
@@ -1646,17 +1663,18 @@ class Signifylights extends utils.Adapter {
             }
             this.signedColors.clear();
             this.offlinePollDevices.clear();
+            for (const poller of this.pollers.values()) {
+                this.clearInterval(poller);
+            }
+            this.pollers.clear();
+            for (const timeout of this.timeoutList) {
+                this.clearTimeout(timeout);
+            }
+            this.timeoutList.clear();
             for (const i in this.SOCKETS) {
                 this.SOCKETS[i].close();
                 this.ISONLINE[i] = false;
             }
-            if (this.POLLER) {
-                clearInterval(this.POLLER);
-            }
-            for (const i in this.timeoutList) {
-                clearTimeout(this.timeoutList[i]);
-            }
-            this.timeoutList = {};
 
             callback();
         } catch {
@@ -1729,6 +1747,9 @@ class Signifylights extends utils.Adapter {
     }
 
     async WIZ__INIT_DEVICE(ip, name) {
+        if (this.stopping) {
+            return;
+        }
         const FUNCTION_NAME = 'WIZ__INIT_DEVICES';
         this.log.debug(`__START ->  ${FUNCTION_NAME} [ ${ip} : ${name} ]`);
 
@@ -1744,6 +1765,9 @@ class Signifylights extends utils.Adapter {
             let deviceType = 'MINIMAL';
 
             const obj = await this.getStateAsync(`${deviceId}.system.moduleName`);
+            if (this.stopping) {
+                return;
+            }
 
             if (obj && typeof obj.val === 'string' && obj.val.length > 5) {
                 deviceType = obj.val;
@@ -1754,13 +1778,16 @@ class Signifylights extends utils.Adapter {
             if (deviceType == 'MINIMAL') {
                 // reschedule until we know device type...
                 const timeoutid = this.setTimeout(() => {
+                    if (timeoutid) {
+                        this.timeoutList.delete(timeoutid);
+                    }
                     this.WIZ__INIT_DEVICE(ip, name);
-                    delete this.timeoutList[timeoutid];
                 }, 5000);
-                if (!timeoutid) {
+                if (timeoutid) {
+                    this.timeoutList.add(timeoutid);
+                } else {
                     this.log.error('ERROR ERROR NO ${timeoutid} returned');
                 }
-                this.timeoutList[timeoutid] = true;
             }
 
             if (eval(`typeof AllDeviceAttributes.${deviceType}() !== "undefined"`)) {
@@ -1813,9 +1840,18 @@ class Signifylights extends utils.Adapter {
                 this.WIZ__REGISTER(ip);
             }
             this.WIZ__GETSYSTEMCONFIG(ip);
-            this.WIZ__GETPILOT(ip);
-            if (this.config.polling_intervall > 0) {
-                this.POLLER = this.setInterval(this.WIZ__GETPILOT.bind(this), this.config.polling_intervall * 1000, ip);
+            if (!this.pollers.has(ip)) {
+                this.WIZ__GETPILOT(ip);
+                if (this.config.polling_intervall > 0) {
+                    const poller = this.setInterval(
+                        this.WIZ__GETPILOT.bind(this),
+                        this.config.polling_intervall * 1000,
+                        ip,
+                    );
+                    if (poller) {
+                        this.pollers.set(ip, poller);
+                    }
+                }
             }
 
             //this.log.debug(`__END ->  ${FUNCTION_NAME} [ ${ip} : ${name} ]`);

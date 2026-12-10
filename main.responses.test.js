@@ -146,15 +146,14 @@ describe('UDP response handling', () => {
     it('warns once for silent polls, logs recovery once, and warns again on the next outage', async () => {
         const f = fixture();
         const silentPoll = /getPilot: retries exhausted; no reply received/;
-        const first = await f.startPoll();
-        const second = await f.startPoll();
-        await Promise.all([f.exhaust(first), f.exhaust(second)]);
+        await f.exhaust(await f.startPoll());
+        await f.exhaust(await f.startPoll());
         assert.equal(f.sends.length, 2 * f.adapter.maxAttempt);
         assert.deepEqual(f.updates, [{ online: false }, { online: false }]);
         assert.equal(f.warnings.filter(value => silentPoll.test(value)).length, 1);
         assert.equal(f.debug.filter(value => silentPoll.test(value)).length, 1);
 
-        const overlapping = await f.startPoll();
+        const pending = await f.startPoll();
         f.receive({ method: 'syncPilot', params: { state: true } }, { address: host, port: startupPort });
         f.receive({ method: 'getSystemConfig', id: 4321, result: { mac: deviceMac } }, { address: host, port: 38900 });
         assert.deepEqual(f.info, []);
@@ -163,7 +162,9 @@ describe('UDP response handling', () => {
         f.receive({ method: 'syncPilot', params: { state: true } }, { address: host, port: 38900 });
         assert.equal(f.info.length, 1);
         assert.match(f.info[0], /device reachable again/);
-        await f.exhaust(overlapping);
+        const updatesAfterRecovery = f.updates.length;
+        await f.exhaust(pending);
+        assert.equal(f.updates.length, updatesAfterRecovery);
         assert.equal(f.warnings.filter(value => silentPoll.test(value)).length, 1);
 
         await f.exhaust(await f.startPoll());
@@ -172,10 +173,15 @@ describe('UDP response handling', () => {
 
     it('lets an initially unavailable device finish polling retries during minimal setup', async () => {
         const f = fixture();
-        f.adapter.config = { polling_intervall: 0 };
+        f.adapter.config = { polling_intervall: 30 };
         f.adapter.getStateAsync = async () => null;
         f.adapter.extendObjectAsync = async () => {};
         f.adapter.WIZ__GETSYSTEMCONFIG = () => {};
+        const poller = [];
+        f.adapter.setInterval = (callback, _delay, address) => {
+            poller.push(() => callback(address));
+            return poller.length;
+        };
         await f.adapter.WIZ__INIT_DEVICE(host, 'Lamp');
         await new Promise(setImmediate);
         const [first] = Object.keys(f.adapter.MESSAGEQUEUE[host]);
@@ -183,11 +189,10 @@ describe('UDP response handling', () => {
 
         await f.adapter.WIZ__INIT_DEVICE(host, 'Lamp');
         await new Promise(setImmediate);
-        assert.ok(f.adapter.MESSAGEQUEUE[host][first]);
-        for (const key of Object.keys(f.adapter.MESSAGEQUEUE[host])) {
-            await f.exhaust(key);
-        }
-        assert.equal(f.sends.length, 2 * f.adapter.maxAttempt);
+        assert.deepEqual(Object.keys(f.adapter.MESSAGEQUEUE[host]), [first]);
+        assert.equal(poller.length, 1);
+        await f.exhaust(first);
+        assert.equal(f.sends.length, f.adapter.maxAttempt);
         assert.equal(f.warnings.length, 1);
         assert.match(f.warnings[0], /getPilot: retries exhausted; no reply received/);
         assert.deepEqual(f.info, []);
