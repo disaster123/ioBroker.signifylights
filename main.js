@@ -230,11 +230,11 @@ function rememberWhite(color, snapshot) {
     }
 }
 
-function rememberStaticColor(color, snapshot, fromWrite = false) {
+function rememberStaticColor(color, snapshot, fromWrite = false, reportsEffect = false) {
     if (RGB_CHANNELS.some(channel => snapshot.channels[channel] > 0)) {
         color.rgbObserved = true;
     }
-    if (snapshot.sceneId > 0) {
+    if (snapshot.sceneId > 0 || reportsEffect) {
         return;
     }
     const { r, g, b, w, c } = snapshot.channels;
@@ -968,7 +968,7 @@ class Signifylights extends utils.Adapter {
             rememberWhite(color, color.observed);
         }
         if (snapshot.white || snapshot.temp > 0 || RGB_CHANNELS.some(channel => channel in snapshot.channels)) {
-            rememberStaticColor(color, color.observed);
+            rememberStaticColor(color, color.observed, false, reportedScene === undefined && reportsEffect);
         }
         if (color.intent) {
             const contradictsIntent = entries.some(
@@ -1635,7 +1635,7 @@ class Signifylights extends utils.Adapter {
                 }
                 const channels =
                     transition === 'white'
-                        ? (color.lastWhite ?? { w: 0, c: 0 })
+                        ? { ...color.lastRgb, ...(color.lastWhite ?? { w: 0, c: 0 }) }
                         : (color.lastRgb ?? (transition === 'rgb' ? { r: 0, g: 0, b: 0 } : undefined));
                 return channels ? { channels, fromScene: true } : undefined;
             }

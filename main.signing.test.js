@@ -223,26 +223,32 @@ describe('WiZ signed UDP writes', () => {
             const states = new Map();
             f.adapter.WIZ__UPDATE_STATES = f.updateStates;
             f.adapter.setState = (id, value) => states.set(id, value);
+            if (channel === 'c') {
+                f.adapter.WIZ__GETPILOT(home1);
+                await flush();
+                f.receive({ method: 'getPilot', result: { sceneId: 0, r: 90, g: 25, b: 0 } });
+            }
             f.adapter.WIZ__GETPILOT(home1);
             await flush();
             f.receive({ method: 'getPilot', result: { sceneId: 1, [channel]: 42 } });
 
             const state = `192_0_2_1.led.${channel}`;
             const requested = { val: 0, ack: false };
+            const sentBeforeEdit = f.sends.length;
             states.set(state, requested);
             f.adapter.onStateChange(`signifylights.0.${state}`, requested);
             await flush();
-            assert.equal(f.sends.length, 1);
+            assert.equal(f.sends.length, sentBeforeEdit);
             assert.deepEqual(states.get(state), requested);
             assert.equal(f.readbacks.length, 1);
 
             now += 200;
             f.readbacks[0]();
             f.receive({ method: 'getPilot', result: { sceneId: 1, [channel]: reportedValue } });
-            assert.deepEqual(f.sends.map(({ wire }) => JSON.parse(wire).method), ['getPilot', 'getPilot']);
+            assert.deepEqual(f.sends.slice(sentBeforeEdit).map(({ wire }) => JSON.parse(wire).method), ['getPilot']);
             assert.deepEqual(states.get(state), { val: reportedValue, ack: true });
             assert.deepEqual(states.get('192_0_2_1.led.sceneId'), { val: 1, ack: true });
-            assert.ok(!states.has('192_0_2_1.led.g'));
+            assert.deepEqual(states.get('192_0_2_1.led.g'), channel === 'c' ? { val: 25, ack: true } : undefined);
         }
     });
 
@@ -303,6 +309,35 @@ describe('WiZ signed UDP writes', () => {
         f.receive({ method: 'getPilot', result: { sceneId: 1, r: 0 } });
         assert.deepEqual(states.get(state), { val: 0, ack: true });
         assert.deepEqual(states.get('192_0_2_1.led.sceneId'), { val: 1, ack: true });
+    });
+
+    it('retains the last static RGB and white companion when a white edit leaves a scene', async () => {
+        const f = fixture();
+        const rgb = { r: 90, g: 20, b: 0 };
+        const animation = { r: 0, g: 240, b: 99, w: 10, c: 200 };
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, ...rgb, w: 80, c: 30 } });
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { speed: 80, ...animation } });
+        f.adapter.WIZ__SET_SCENE(home1, 1);
+        await flush();
+        f.receive(signedReply());
+        now += 200;
+        f.readbacks[0]();
+        f.receive({ method: 'getPilot', result: animation });
+
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.c', { val: 100, ack: false });
+        await flush();
+        const mixed = { ...rgb, w: 80, c: 100 };
+        assert.equal(f.sends.at(-1).wire, signedWire(mixed, key1, timestamp + 1));
+        f.receive(signedReply('result', { success: true }, timestamp + 1));
+        now += 200;
+        f.readbacks[1]();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, ...mixed } });
+        assert.equal(f.updates.at(-1).sceneId, 0);
+        assert.deepEqual(f.updates.at(-1).rgb, [90, 20, 0]);
     });
 
     it('uses the last static white pair for a warm white edit during a scene', async () => {
