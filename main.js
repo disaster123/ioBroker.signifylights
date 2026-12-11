@@ -1698,6 +1698,7 @@ class Signifylights extends utils.Adapter {
                         if (sceneObject?.type === 'state' && Object.hasOwn(sceneObject.common, 'max')) {
                             // extendObjectAsync merges common and keeps the omitted max.
                             delete sceneObject.common.max;
+                            sceneObject.native ??= {};
                             await this.setObjectAsync(stateId, sceneObject);
                         }
                     }
