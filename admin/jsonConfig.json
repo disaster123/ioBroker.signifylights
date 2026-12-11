@@ -93,7 +93,7 @@
                             "attr": "name",
                             "defaultFunc": "arrayIndex >= (globalData.devices || []).length ? '' : undefined",
                             "type": "text",
-                            "label": "name",
+                            "label": "setup-device-name",
                             "trim": false,
                             "xs": 12,
                             "md": 6,
@@ -146,7 +146,7 @@
                         {
                             "attr": "active",
                             "type": "checkbox",
-                            "label": "active",
+                            "label": "setup-device-active",
                             "defaultFunc": "arrayIndex >= (globalData.devices || []).length ? true : undefined",
                             "xs": 12,
                             "md": 6

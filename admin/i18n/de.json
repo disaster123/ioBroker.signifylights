@@ -57,5 +57,7 @@
     "setup-online-help": "Zeit in Sekunden, nach der der Online-Status eines Geräts abläuft. Mit 0 wird das Ablaufen deaktiviert.",
     "setup-skew-help": "Maximales Alter einer signierten Antwort gegenüber dem Schreibzugriff. Standard sind 60 Sekunden. Prüfe die Uhrzeitsynchronisierung vor einer Erhöhung.",
     "setup-skew-error": "Gib eine ganze Zahl zwischen 0 und 9007199254740991 Sekunden ein.",
-    "setup-device-address": "IPv4-Adresse oder Hostname"
+    "setup-device-address": "IPv4-Adresse oder Hostname",
+    "setup-device-name": "Name",
+    "setup-device-active": "Aktiv"
 }

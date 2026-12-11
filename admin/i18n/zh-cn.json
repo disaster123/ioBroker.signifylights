@@ -57,5 +57,7 @@
     "setup-online-help": "设备在线状态过期前的秒数。设为 0 可禁用过期。",
     "setup-skew-help": "相对于写入时间允许的签名回复时差。默认为 60 秒。增加前请检查时钟同步。",
     "setup-skew-error": "请输入 0 到 9007199254740991 之间的整数秒。",
-    "setup-device-address": "IPv4 地址或主机名"
+    "setup-device-address": "IPv4 地址或主机名",
+    "setup-device-name": "姓名",
+    "setup-device-active": "积极的"
 }

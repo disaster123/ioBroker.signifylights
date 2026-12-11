@@ -57,5 +57,7 @@
     "setup-online-help": "Segundos antes de que expire el estado en línea. Introduce 0 para desactivar la caducidad.",
     "setup-skew-help": "Antigüedad permitida de una respuesta firmada respecto a la escritura. El valor predeterminado es 60 segundos. Comprueba la sincronización de los relojes antes de aumentarlo.",
     "setup-skew-error": "Introduce un número entero de 0 a 9007199254740991 segundos.",
-    "setup-device-address": "Dirección IPv4 o nombre de host"
+    "setup-device-address": "Dirección IPv4 o nombre de host",
+    "setup-device-name": "Nombre",
+    "setup-device-active": "Activo"
 }

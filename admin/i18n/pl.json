@@ -57,5 +57,7 @@
     "setup-online-help": "Czas w sekundach, po którym wygasa stan online. Ustaw 0, aby wyłączyć wygasanie.",
     "setup-skew-help": "Dopuszczalny wiek podpisanej odpowiedzi względem zapisu. Domyślnie 60 sekund. Przed zwiększeniem sprawdź synchronizację zegarów.",
     "setup-skew-error": "Wpisz liczbę całkowitą od 0 do 9007199254740991 sekund.",
-    "setup-device-address": "Adres IPv4 lub nazwa hosta"
+    "setup-device-address": "Adres IPv4 lub nazwa hosta",
+    "setup-device-name": "Nazwa",
+    "setup-device-active": "Aktywny"
 }
