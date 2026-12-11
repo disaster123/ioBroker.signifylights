@@ -17,11 +17,11 @@ const AllDeviceAttributes = require('./lib/AllDeviceAttributes.js'); // Load att
 const ColorConv = require('./lib/colorconv.js'); // Load attribute library
 
 const dgram = require('node:dgram');
+const { signedReplyClockSkewSeconds: DEFAULT_SIGNED_REPLY_CLOCK_SKEW } = require('./io-package.json').native;
 
 const MAX_SIGNED_WRITES = 16;
 const SIGNED_WRITE_EXPIRY = 10_000;
 const SIGNED_REPLY_DRAIN = 1_000;
-const SIGNED_REPLY_CLOCK_SKEW = 5;
 const SIGNED_READBACK_DELAY = 200;
 const SIGNED_READBACK_TIMEOUT = 2500;
 const SIGNED_COLOR_WAIT = 3500;
@@ -789,10 +789,20 @@ class Signifylights extends utils.Adapter {
             this.WIZ__WARN_SIGNED_REPLY(source);
             return;
         }
-        // The bulb supplies its own Unix seconds. Allow clock skew and same-second replies.
-        if (body.sigTs < write.firstSentAt - SIGNED_REPLY_CLOCK_SKEW) {
+        const configuredTolerance = this.config.signedReplyClockSkewSeconds;
+        const tolerance =
+            Number.isSafeInteger(configuredTolerance) && configuredTolerance >= 0
+                ? configuredTolerance
+                : DEFAULT_SIGNED_REPLY_CLOCK_SKEW;
+        const secondsBehindFirstSend = write.firstSentAt - body.sigTs;
+        if (secondsBehindFirstSend > tolerance) {
             this.WIZ__TRACE_SIGNED_REPLY(source, write, 'stale-timestamp');
             this.log.debug(`UDP ${source} setPilot: stale signed reply ignored`);
+            this.log.warn(
+                `UDP ${source} setPilot: discarded signed reply due to clock skew. ` +
+                    `Bulb timestamp is ${secondsBehindFirstSend} s behind the first send (configured tolerance ${tolerance} s). ` +
+                    `Check time synchronization on the ioBroker host and bulb, and review Signed reply clock skew tolerance in the adapter instance settings.`,
+            );
             return;
         }
 

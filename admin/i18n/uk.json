@@ -9,6 +9,7 @@
     "polling_intervall": "інтервал опитування (сек)",
     "register_devices": "зареєструвати пристрої для автоматичного оновлення",
     "settings": "Налаштування адаптера",
+    "Signed reply clock skew tolerance (s)": "Допустима розбіжність часу для підписаних відповідей (с)",
     "signifylights adapter settings": "Налаштування адаптера для signifylights",
     "UDP signing": "Підпис UDP",
     "Unsigned": "Без підпису",
