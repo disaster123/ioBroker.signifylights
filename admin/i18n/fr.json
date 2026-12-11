@@ -9,6 +9,7 @@
     "polling_intervall": "intervalle d'interrogation (sec)",
     "register_devices": "enregistrer les appareils pour la mise à jour automatique",
     "settings": "Paramètres de l'adaptateur",
+    "Signed reply clock skew tolerance (s)": "Tolérance au décalage d’horloge des réponses signées (s)",
     "signifylights adapter settings": "Paramètres d'adaptateur pour signifylights",
     "UDP signing": "Signature UDP",
     "Unsigned": "Sans signature",

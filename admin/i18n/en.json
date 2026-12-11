@@ -9,6 +9,7 @@
     "polling_intervall": "polling intervall (sec)",
     "register_devices": "register devices for auto update",
     "settings": "Adapter settings",
+    "Signed reply clock skew tolerance (s)": "Signed reply clock skew tolerance (s)",
     "signifylights adapter settings": "Adapter settings for signifylights",
     "UDP signing": "UDP signing",
     "Unsigned": "Unsigned",

@@ -9,6 +9,7 @@
     "polling_intervall": "轮询间隔（秒）",
     "register_devices": "注册设备以进行自动更新",
     "settings": "适配器设置",
+    "Signed reply clock skew tolerance (s)": "签名回复的时钟偏差容限（秒）",
     "signifylights adapter settings": "signifylights的适配器设置",
     "UDP signing": "UDP 签名",
     "Unsigned": "未签名",

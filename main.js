@@ -17,11 +17,11 @@ const AllDeviceAttributes = require('./lib/AllDeviceAttributes.js'); // Load att
 const ColorConv = require('./lib/colorconv.js'); // Load attribute library
 
 const dgram = require('node:dgram');
+const { signedReplyClockSkewSeconds: DEFAULT_SIGNED_REPLY_CLOCK_SKEW } = require('./io-package.json').native;
 
 const MAX_SIGNED_WRITES = 16;
 const SIGNED_WRITE_EXPIRY = 10_000;
 const SIGNED_REPLY_DRAIN = 1_000;
-const SIGNED_REPLY_CLOCK_SKEW = 5;
 const SIGNED_READBACK_DELAY = 200;
 const SIGNED_READBACK_TIMEOUT = 2500;
 const SIGNED_COLOR_WAIT = 3500;
@@ -31,6 +31,13 @@ const COLOR_FIELDS = [...PILOT_CHANNELS, 'sceneId', 'sceneid', 'temp', 'rgb', 'h
 const WIZ_METHODS = ['getPilot', 'setPilot', 'getSystemConfig', 'registration', 'syncPilot', 'firstBeat'];
 const WIZ_CONNECTIVITY_PROBE = Buffer.from('test');
 const UDP_DEBUG_INTERVAL = 60_000;
+const PILOT_DEBUG_HISTORY_LIMIT = 64;
+const PILOT_DEBUG_HISTORY_MS = 15_000;
+const UDP_TRACE_INTERVAL = 5_000;
+const UDP_TRACE_LIMIT = 8;
+const CONTROL_STATES = new Set(
+    Object.keys(AllDeviceAttributes.defaults).filter(name => Object.hasOwn(AllDeviceAttributes.defaults[name], 'on')),
+);
 
 /* eslint-disable jsdoc/check-tag-names -- checkJs needs standalone type declarations. */
 /**
@@ -42,8 +49,11 @@ const UDP_DEBUG_INTERVAL = 60_000;
  *   params: Record<string, unknown> | (() => Record<string, unknown> | null | Promise<Record<string, unknown> | null>),
  *   sentParams?: Record<string, unknown>,
  *   kind?: string,
- *   outcome: {success?: boolean},
- *   dependency?: {success?: boolean},
+ *   outcome: {id: string, success?: boolean},
+ *   dependency?: {id: string, success?: boolean},
+ *   queuedAt: number,
+ *   attemptStartedAt?: number,
+ *   lastSendAt?: number,
  *   expiresAt: number,
  *   attempt: number,
  *   firstSentAt?: number,
@@ -61,7 +71,7 @@ const UDP_DEBUG_INTERVAL = 60_000;
 /**
  * @typedef {{
  *   promise: Promise<void>, resolve: () => void, readyAt: number,
- *   revision?: number, startedAt?: number, id?: string, deadline?: ioBroker.Timeout
+ *   revision?: number, startedAt?: number, id?: string, deadline?: ioBroker.Timeout, traceId: string
  * }} SignedReadback
  */
 /**
@@ -224,6 +234,8 @@ class Signifylights extends utils.Adapter {
         /* eslint-enable jsdoc/check-tag-names */
         this.offlinePollDevices = new Set();
         this.udpDebugLogTimes = new Map();
+        this.udpTraceWindows = new Map();
+        this.recentPilotRequests = [];
         this.stopping = false;
         this.ipmap = {}; // Resolved source address to configured device.
         this.maxAttempt = 10;
@@ -370,6 +382,11 @@ class Signifylights extends utils.Adapter {
             return;
         }
         if (!expectedPort) {
+            if (method === 'getPilot') {
+                this.WIZ__TRACE_PILOT(client, current, msg, envelope, 'unexpected-port', entries, endpointCandidates);
+            } else if (method === 'setPilot' && this.WIZ__USES_SIGNING(objid)) {
+                this.WIZ__TRACE_SIGNED_REPLY(source, this.signedWrites.get(objid)?.active, 'unexpected-port');
+            }
             if (method === 'syncPilot' && push && Object.hasOwn(this.MESSAGEQUEUE, objid)) {
                 if (current?.mac && current.mac === normalizeDeviceMac(msg.params.mac)) {
                     // Copy only validated telemetry. A push cannot set identity or reachability.
@@ -472,6 +489,19 @@ class Signifylights extends utils.Adapter {
         }
         const blocked = !hasID && !pollSnapshot && candidates.some(([, data]) => data.idlessBlocked);
         if (!current || matches.length === 0 || ambiguous || blocked) {
+            if (method === 'getPilot') {
+                const traceReason = ambiguous ? 'ambiguous' : blocked ? 'idless-blocked' : 'unmatched';
+                this.WIZ__TRACE_PILOT(
+                    client,
+                    current,
+                    msg,
+                    envelope,
+                    traceReason,
+                    entries,
+                    endpointCandidates,
+                    matches,
+                );
+            }
             const reason = ambiguous
                 ? 'ambiguous reply'
                 : blocked
@@ -485,6 +515,18 @@ class Signifylights extends utils.Adapter {
             (['getPilot', 'getSystemConfig'].includes(method) ||
                 (['setPilot', 'registration'].includes(method) && msg.result.success === true));
         if ((hasError && !errorValid) || (!rejected && !success)) {
+            if (method === 'getPilot') {
+                this.WIZ__TRACE_PILOT(
+                    client,
+                    current,
+                    msg,
+                    envelope,
+                    'invalid-result',
+                    entries,
+                    endpointCandidates,
+                    matches,
+                );
+            }
             this.log.warn(`UDP ${source} ${method}: invalid result; pending request retained`);
             return;
         }
@@ -496,7 +538,9 @@ class Signifylights extends utils.Adapter {
         for (const [queueID, data] of matches) {
             // An ID-less snapshot could have answered an older poll. Keep a fresh targeted read pending.
             if (!signedSnapshot || fresh || !data.readback || !isCurrent(data)) {
-                this.WIZ__REMOVE_MESSAGE(objid, queueID, fresh);
+                this.WIZ__REMOVE_MESSAGE(objid, queueID, fresh, rejected ? 'rejected' : 'matched');
+            } else if (this.WIZ__DEBUG_ENABLED()) {
+                this.log.debug(`UDP ${source} getPilot readback request=${queueID} retained=mixed-revisions`);
             }
         }
         if (rejected) {
@@ -524,6 +568,67 @@ class Signifylights extends utils.Adapter {
             this.udpDebugLogTimes.set(key, now);
             this.log.debug(`UDP ${source} ${method} envelope=${envelope} unexpected source port (${action})`);
         }
+    }
+
+    WIZ__DEBUG_ENABLED() {
+        return this.log.level === 'debug' || this.log.level === 'silly';
+    }
+
+    WIZ__ALLOW_UDP_TRACE(key) {
+        if (!this.WIZ__DEBUG_ENABLED()) {
+            return false;
+        }
+        // Callers use fixed classifications, so traffic cannot grow this map.
+        const now = performance.now();
+        let window = this.udpTraceWindows.get(key);
+        if (!window || now - window.start >= UDP_TRACE_INTERVAL) {
+            window = { start: now, count: 0 };
+            this.udpTraceWindows.set(key, window);
+        }
+        if (window.count >= UDP_TRACE_LIMIT) {
+            return false;
+        }
+        window.count++;
+        return true;
+    }
+
+    WIZ__TRACE_PILOT(client, endpoint, msg, envelope, reason, entries, portCandidates, matches = []) {
+        if (!this.WIZ__ALLOW_UDP_TRACE(`getPilot/${reason}`)) {
+            return;
+        }
+        const now = performance.now();
+        const wireId = Object.hasOwn(msg, 'id') ? (Number.isSafeInteger(msg.id) ? msg.id : 'invalid') : 'absent';
+        const methodCandidates = entries.filter(([, data]) => data.message.method === 'getPilot');
+        const candidates = methodCandidates
+            .slice(0, 4)
+            .map(
+                ([id, data]) =>
+                    `${data.message.id}/${id}/${data.port}/${data.attempt}/${Math.round(now - data.pilotSentAt)}ms`,
+            );
+        const recent =
+            reason === 'unmatched' && endpoint && (envelope === 'result' || envelope === 'error')
+                ? this.recentPilotRequests.filter(
+                      item =>
+                          item.endpoint === endpoint &&
+                          item.port === client.port &&
+                          now - item.removedAt <= PILOT_DEBUG_HISTORY_MS &&
+                          (wireId === 'absent' ||
+                              wireId === item.wireId ||
+                              (wireId !== 'invalid' && item.wireId === 0)),
+                  )
+                : [];
+        const exact = recent.filter(item => item.wireId === wireId);
+        const compatible = exact.length ? exact : recent;
+        const previous = compatible.at(-1);
+        const late = compatible.filter(item => item.reason === 'timeout').length;
+        const duplicate = compatible.length - late;
+        // A recently removed request is evidence of a possible match only.
+        const history = previous
+            ? ` possibleLate=${late} possibleDuplicate=${duplicate} priorRequest=${previous.id} priorWireId=${previous.wireId} priorRequestAgeMs=${Math.round(now - previous.sentAt)} sinceRemovalMs=${Math.round(now - previous.removedAt)}`
+            : ' possibleLate=0 possibleDuplicate=0';
+        this.log.debug(
+            `UDP ${client.address}:${client.port} getPilot correlation=${reason} envelope=${envelope} replyId=${wireId} currentEndpoint=${!!endpoint} sent=${entries.length} samePort=${portCandidates.length} sameMethod=${methodCandidates.length} sameMethodPort=${methodCandidates.filter(([, data]) => data.port === client.port).length} matches=${matches.length} candidates(wireId/request/port/attempt/age)=${candidates.join(',') || 'none'}${history}`,
+        );
     }
 
     /**
@@ -564,19 +669,33 @@ class Signifylights extends utils.Adapter {
     WIZ__RECEIVE_SIGNED_REPLY(ip, client, msg) {
         const queue = this.signedWrites.get(ip);
         const write = queue?.active;
-        if (
-            !queue ||
-            !write ||
-            write.firstSentAt === undefined ||
-            !write.endpoint ||
-            write.endpoint.address !== client.address ||
-            write.endpoint !== this.deviceEndpoints.get(ip) ||
-            client.port !== 38899 ||
-            Object.hasOwn(msg, 'id')
-        ) {
+        const source = `${client.address}:${client.port}`;
+        if (!queue || !write) {
+            this.WIZ__TRACE_SIGNED_REPLY(source, write, queue?.drain ? 'draining' : 'no-active-write');
             return;
         }
-        const source = `${client.address}:${client.port}`;
+        if (write.firstSentAt === undefined || !write.endpoint) {
+            this.WIZ__TRACE_SIGNED_REPLY(
+                source,
+                write,
+                write.firstSentAt === undefined ? 'not-sent' : 'no-send-endpoint',
+            );
+            return;
+        }
+        const mismatch =
+            write.endpoint.address !== client.address
+                ? 'address-mismatch'
+                : write.endpoint !== this.deviceEndpoints.get(ip)
+                  ? 'endpoint-reassigned'
+                  : client.port !== 38899
+                    ? 'port-mismatch'
+                    : Object.hasOwn(msg, 'id')
+                      ? 'unexpected-id'
+                      : undefined;
+        if (mismatch) {
+            this.WIZ__TRACE_SIGNED_REPLY(source, write, mismatch);
+            return;
+        }
         const hasError = Object.hasOwn(msg, 'error');
         const body = hasError ? msg.error : msg.result;
         const validBody =
@@ -593,32 +712,61 @@ class Signifylights extends utils.Adapter {
             msg.hmac.length !== 44 ||
             !/^[A-Za-z0-9+/]{43}=$/.test(msg.hmac)
         ) {
+            let reason = Object.hasOwn(msg, 'hmac') ? 'invalid-hmac-format' : 'missing-hmac';
+            if (!validBody) {
+                reason = hasError ? 'invalid-error-body' : 'invalid-result-body';
+            }
+            this.WIZ__TRACE_SIGNED_REPLY(source, write, reason);
             this.WIZ__WARN_SIGNED_REPLY(source);
             return;
         }
         const received = Buffer.from(msg.hmac, 'base64');
         const expected = createHmac('sha256', write.key).update(JSON.stringify(body)).digest();
-        if (received.toString('base64') !== msg.hmac || !timingSafeEqual(received, expected)) {
+        const canonical = received.toString('base64') === msg.hmac;
+        if (!canonical || !timingSafeEqual(received, expected)) {
+            this.WIZ__TRACE_SIGNED_REPLY(source, write, canonical ? 'hmac-mismatch' : 'noncanonical-hmac');
             this.WIZ__WARN_SIGNED_REPLY(source);
             return;
         }
         if (!Number.isSafeInteger(body.sigTs) || body.sigTs <= 0) {
+            this.WIZ__TRACE_SIGNED_REPLY(
+                source,
+                write,
+                Object.hasOwn(body, 'sigTs') ? 'invalid-timestamp' : 'missing-timestamp',
+            );
             this.WIZ__WARN_SIGNED_REPLY(source);
             return;
         }
-        // The bulb supplies its own Unix seconds. Allow clock skew and same-second replies.
-        if (body.sigTs < write.firstSentAt - SIGNED_REPLY_CLOCK_SKEW) {
+        const configuredTolerance = this.config.signedReplyClockSkewSeconds;
+        const tolerance =
+            Number.isSafeInteger(configuredTolerance) && configuredTolerance >= 0
+                ? configuredTolerance
+                : DEFAULT_SIGNED_REPLY_CLOCK_SKEW;
+        const secondsBehindFirstSend = write.firstSentAt - body.sigTs;
+        if (secondsBehindFirstSend > tolerance) {
+            this.WIZ__TRACE_SIGNED_REPLY(source, write, 'stale-timestamp');
             this.log.debug(`UDP ${source} setPilot: stale signed reply ignored`);
+            this.log.warn(
+                `UDP ${source} setPilot: discarded signed reply due to clock skew. ` +
+                    `Bulb timestamp is ${secondsBehindFirstSend} s behind the first send (configured tolerance ${tolerance} s). ` +
+                    `Check time synchronization on the ioBroker host and bulb, and review Signed reply clock skew tolerance in the adapter instance settings.`,
+            );
             return;
         }
 
         this.WIZ__CONFIRM_REACHABILITY(ip, write.endpoint, { online: true });
         if (hasError || !body.success) {
+            this.WIZ__TRACE_SIGNED_WRITE(
+                source,
+                write,
+                hasError ? 'reply-authenticated-error' : 'reply-authenticated-failure',
+            );
             const reason = hasError ? `code=${body.code}` : 'success=false';
             const hint =
                 body.code === -32602 || body.code === -32605 ? '; check the WiZ home key, host clock and command' : '';
             this.log.warn(`UDP ${source} setPilot: rejected ${reason}${hint}; retries stopped`);
         } else {
+            this.WIZ__TRACE_SIGNED_WRITE(source, write, 'reply-authenticated-success');
             write.outcome.success = true;
             if (changesColor(write.kind)) {
                 this.WIZ__SET_SIGNED_COLOR(ip, write.sentParams);
@@ -634,6 +782,24 @@ class Signifylights extends utils.Adapter {
         this.log.warn(
             `UDP ${source} setPilot: could not authenticate reply; check the selected WiZ home key and firmware`,
         );
+    }
+
+    WIZ__TRACE_SIGNED_REPLY(source, write, reason) {
+        if (this.WIZ__ALLOW_UDP_TRACE(`setPilot/${reason}`)) {
+            this.WIZ__TRACE_SIGNED_WRITE(source, write, `reply-${reason}`);
+        }
+    }
+
+    WIZ__TRACE_SIGNED_WRITE(source, write, event, details = '') {
+        if (!this.WIZ__DEBUG_ENABLED()) {
+            return;
+        }
+        const now = performance.now();
+        const age = timestamp => (timestamp === undefined ? 'none' : Math.round(now - timestamp));
+        const timing = write
+            ? ` write=${write.outcome.id} attempt=${write.attempt} queuedAgeMs=${age(write.queuedAt)} attemptAgeMs=${age(write.attemptStartedAt)} lastSendAgeMs=${age(write.lastSendAt)}`
+            : '';
+        this.log.debug(`UDP ${source} signed setPilot event=${event}${timing}${details}`);
     }
 
     async WIZ__UPDATE_STATES(ip, result, refreshEndpoint = true) {
@@ -762,20 +928,24 @@ class Signifylights extends utils.Adapter {
     }
 
     WIZ__REQUEST_SIGNED_READBACK(ip, delay = SIGNED_READBACK_DELAY) {
+        const writeId = this.signedWrites.get(ip)?.active?.outcome.id;
         if (this.stopping || !this.MESSAGEQUEUE[ip]) {
+            this.WIZ__TRACE_SIGNED_READBACK(ip, 'unavailable', undefined, writeId);
             return Promise.resolve();
         }
         const color = this.WIZ__SIGNED_COLOR(ip);
         const { readback } = color;
         if (readback?.revision === color.revision && (readback.startedAt ?? -Infinity) >= color.readAfter) {
+            this.WIZ__TRACE_SIGNED_READBACK(ip, 'reuse-active', readback, writeId);
             return readback.promise;
         }
 
         const readyAt = performance.now() + delay;
         if (!color.pendingReadback) {
             const { promise, resolve } = Promise.withResolvers();
-            color.pendingReadback = { promise, resolve: () => resolve(undefined), readyAt };
+            color.pendingReadback = { promise, resolve: () => resolve(undefined), readyAt, traceId: randomUUID() };
         }
+        this.WIZ__TRACE_SIGNED_READBACK(ip, 'requested', color.pendingReadback, writeId);
         color.pendingReadback.readyAt = Math.min(color.pendingReadback.readyAt, readyAt);
         const pending = color.pendingReadback.promise;
         this.WIZ__SCHEDULE_SIGNED_READBACK(ip, color);
@@ -807,9 +977,13 @@ class Signifylights extends utils.Adapter {
             pending.revision = color.revision;
             pending.startedAt = performance.now();
             pending.id = this.WIZ__QUEUE_MESSAGE('getPilot', 0, {}, ip, 38899, true);
-            pending.deadline = this.setTimeout(() => this.WIZ__REMOVE_MESSAGE(ip, pending.id), SIGNED_READBACK_TIMEOUT);
+            this.WIZ__TRACE_SIGNED_READBACK(ip, 'started', pending);
+            pending.deadline = this.setTimeout(
+                () => this.WIZ__REMOVE_MESSAGE(ip, pending.id, false, 'timeout'),
+                SIGNED_READBACK_TIMEOUT,
+            );
             if (!pending.id || !pending.deadline) {
-                this.WIZ__REMOVE_MESSAGE(ip, pending.id);
+                this.WIZ__REMOVE_MESSAGE(ip, pending.id, false, 'unavailable');
             }
         };
         const delay = Math.ceil(readAt - performance.now());
@@ -817,6 +991,7 @@ class Signifylights extends utils.Adapter {
             color.readTimer = this.setTimeout(start, delay);
             if (!color.readTimer) {
                 color.pendingReadback = undefined;
+                this.WIZ__TRACE_SIGNED_READBACK(ip, 'timer-unavailable', pending);
                 pending.resolve();
             }
         } else {
@@ -824,9 +999,39 @@ class Signifylights extends utils.Adapter {
         }
     }
 
-    WIZ__REMOVE_MESSAGE(ip, queueID, fresh = false) {
+    WIZ__TRACE_SIGNED_READBACK(ip, event, readback, writeId, details = '') {
+        if (this.WIZ__DEBUG_ENABLED()) {
+            const elapsed =
+                readback?.startedAt === undefined ? 'none' : Math.round(performance.now() - readback.startedAt);
+            this.log.debug(
+                `UDP ${ip}:38899 getPilot readback event=${event} readback=${readback?.traceId ?? 'none'} request=${readback?.id ?? 'none'} write=${writeId ?? 'none'} elapsedMs=${elapsed}${details}`,
+            );
+        }
+    }
+
+    WIZ__REMOVE_MESSAGE(ip, queueID, fresh = false, reason = 'unavailable') {
         const queue = this.MESSAGEQUEUE[ip];
         if (queue && queueID !== undefined) {
+            const data = queue[queueID];
+            if (
+                this.WIZ__DEBUG_ENABLED() &&
+                data?.pilotSentAt !== undefined &&
+                data.endpointSends > 0 &&
+                ['matched', 'rejected', 'timeout'].includes(reason)
+            ) {
+                if (this.recentPilotRequests.length >= PILOT_DEBUG_HISTORY_LIMIT) {
+                    this.recentPilotRequests.shift();
+                }
+                this.recentPilotRequests.push({
+                    endpoint: data.attemptEndpoint,
+                    port: data.port,
+                    id: queueID,
+                    wireId: data.message.id,
+                    sentAt: data.pilotSentAt,
+                    removedAt: performance.now(),
+                    reason,
+                });
+            }
             delete queue[queueID];
         }
         const color = this.signedColors.get(ip);
@@ -850,6 +1055,7 @@ class Signifylights extends utils.Adapter {
             this.log.warn(`UDP ${ip}:38899 getPilot: could not reconcile signed device color`);
         }
         const obsolete = readback.revision !== color.revision || (readback.startedAt ?? -Infinity) < color.readAfter;
+        this.WIZ__TRACE_SIGNED_READBACK(ip, reason, readback, undefined, ` fresh=${fresh} obsolete=${obsolete}`);
         if (obsolete && color.pendingReadback) {
             void color.pendingReadback.promise.then(readback.resolve);
         } else {
@@ -919,6 +1125,9 @@ class Signifylights extends utils.Adapter {
                 pending.attemptEndpoint = endpoint;
                 pending.endpointSends = 0;
                 pending.endpointResponseCount = endpoint.responseCount;
+                if (pending.message.method === 'getPilot') {
+                    pending.pilotSentAt = performance.now();
+                }
             }
             pending.endpointSends++;
 
@@ -990,18 +1199,22 @@ class Signifylights extends utils.Adapter {
             } else {
                 that.log.warn(message);
             }
-            that.WIZ__REMOVE_MESSAGE(ip, queueID);
+            that.WIZ__REMOVE_MESSAGE(ip, queueID, false, 'timeout');
             if (canMarkOffline) {
                 that.WIZ__UPDATE_STATES(ip, { online: false });
             }
         }
     }
 
-    WIZ__QUEUE_SIGNED_WRITE(ip, key, params, kind) {
+    WIZ__QUEUE_SIGNED_WRITE(ip, key, params, kind, writeId = this.stateWriteTraceId ?? randomUUID()) {
+        const source = `${ip}:38899`;
+        const details = ` write=${writeId}`;
         if (this.stopping) {
+            this.WIZ__TRACE_SIGNED_WRITE(source, undefined, 'enqueue-stopping', details);
             return;
         }
         if (!this.MESSAGEQUEUE[ip]) {
+            this.WIZ__TRACE_SIGNED_WRITE(source, undefined, 'enqueue-queue-unavailable', details);
             this.log.warn(`UDP ${ip}:38899 setPilot: device queue unavailable`);
             return;
         }
@@ -1018,6 +1231,7 @@ class Signifylights extends utils.Adapter {
         const full = queue.pending.length + Number(!!queue.active) >= MAX_SIGNED_WRITES;
         if (full && !replaceTail) {
             if (params?.state !== false) {
+                this.WIZ__TRACE_SIGNED_WRITE(source, undefined, 'enqueue-full', details);
                 this.log.warn(`UDP ${ip}:38899 setPilot: signed write queue full; new command was not sent`);
                 return;
             }
@@ -1026,18 +1240,27 @@ class Signifylights extends utils.Adapter {
             );
         }
         if (replaceTail || full) {
-            queue.pending.pop();
+            const replaced = queue.pending.pop();
+            this.WIZ__TRACE_SIGNED_WRITE(source, replaced, 'replaced', ` replacement=${writeId}`);
         }
-        const outcome = {};
+        const outcome = { id: writeId };
+        const queuedAt = performance.now();
         queue.pending.push({
             key,
             params,
             kind,
             dependency,
             outcome,
-            expiresAt: performance.now() + SIGNED_WRITE_EXPIRY,
+            queuedAt,
+            expiresAt: queuedAt + SIGNED_WRITE_EXPIRY,
             attempt: 0,
         });
+        this.WIZ__TRACE_SIGNED_WRITE(
+            source,
+            queue.pending.at(-1),
+            'enqueued',
+            ` origin=${this.stateWriteTraceId ? 'stateChange' : 'no-stateChange-context'} pending=${queue.pending.length} prerequisite=${dependency?.id ?? 'none'}`,
+        );
         if (changesColor(kind)) {
             // Keep the outcome even if this command expires before a dependent one is queued.
             queue.lastColor = outcome;
@@ -1048,7 +1271,13 @@ class Signifylights extends utils.Adapter {
     WIZ__EXPIRE_SIGNED_WRITES(ip, queue) {
         const now = performance.now();
         const count = queue.pending.length;
-        queue.pending = queue.pending.filter(write => write.expiresAt > now);
+        queue.pending = queue.pending.filter(write => {
+            if (write.expiresAt > now) {
+                return true;
+            }
+            this.WIZ__TRACE_SIGNED_WRITE(`${ip}:38899`, write, 'expired-in-queue');
+            return false;
+        });
         if (queue.pending.length < count) {
             this.log.warn(`UDP ${ip}:38899 setPilot: expired signed commands were not sent`);
         }
@@ -1061,6 +1290,12 @@ class Signifylights extends utils.Adapter {
         this.WIZ__EXPIRE_SIGNED_WRITES(ip, queue);
         let write = queue.pending.shift();
         while (write?.dependency && write.dependency.success !== true) {
+            this.WIZ__TRACE_SIGNED_WRITE(
+                `${ip}:38899`,
+                write,
+                'prerequisite-skipped',
+                ` prerequisite=${write.dependency.id}`,
+            );
             this.log.warn(`UDP ${ip}:38899 setPilot: skipped signed command because its prerequisite did not succeed`);
             write = queue.pending.shift();
         }
@@ -1077,20 +1312,24 @@ class Signifylights extends utils.Adapter {
     }
 
     async WIZ__PREPARE_SIGNED_WRITE(ip, queue, write, prepare) {
+        const source = `${ip}:38899`;
         let params;
         try {
             params = await prepare();
         } catch {
+            this.WIZ__TRACE_SIGNED_WRITE(source, write, 'prepare-threw');
             if (!this.stopping) {
                 this.log.warn(`UDP ${ip}:38899 setPilot: could not prepare signed command`);
             }
         }
         if (this.stopping || queue.active !== write) {
+            this.WIZ__TRACE_SIGNED_WRITE(source, write, this.stopping ? 'prepare-stopping' : 'prepare-inactive');
             return;
         }
         this.clearTimeout(write.timer);
         write.timer = undefined;
         if (!params || performance.now() >= write.expiresAt) {
+            this.WIZ__TRACE_SIGNED_WRITE(source, write, params ? 'expired-during-prepare' : 'prepare-no-command');
             if (params) {
                 this.log.warn(`UDP ${ip}:38899 setPilot: expired signed command was not sent`);
             }
@@ -1108,6 +1347,7 @@ class Signifylights extends utils.Adapter {
      */
     async WIZ__SEND_SIGNED_WRITE(ip, queue, write, params) {
         const attempt = ++write.attempt;
+        write.attemptStartedAt = performance.now();
         const isCurrent = () => !this.stopping && queue.active === write && write.attempt === attempt;
         const source = `${ip}:38899`;
         try {
@@ -1117,6 +1357,12 @@ class Signifylights extends utils.Adapter {
                     return;
                 }
                 write.timer = undefined;
+                this.WIZ__TRACE_SIGNED_WRITE(
+                    source,
+                    write,
+                    attempt < this.maxAttempt ? 'attempt-timeout' : 'retries-exhausted',
+                    ` maxAttempts=${this.maxAttempt} endpointTraffic=${!!write.endpointReceived}`,
+                );
                 if (attempt < this.maxAttempt) {
                     void this.WIZ__SEND_SIGNED_WRITE(ip, queue, write, params);
                 } else {
@@ -1135,20 +1381,24 @@ class Signifylights extends utils.Adapter {
                 }
             }, this.sendTimeout);
             if (!write.timer) {
+                this.WIZ__TRACE_SIGNED_WRITE(source, write, 'attempt-timer-unavailable');
                 this.WIZ__FINISH_SIGNED_WRITE(ip, queue, write.firstSentAt !== undefined);
                 return;
             }
 
             const realip = await this.getIP(ip);
             if (!isCurrent()) {
+                this.WIZ__TRACE_SIGNED_WRITE(source, write, 'lookup-after-attempt', ` lookupAttempt=${attempt}`);
                 return;
             }
             if (write.firstSentAt === undefined && performance.now() >= write.expiresAt) {
+                this.WIZ__TRACE_SIGNED_WRITE(source, write, 'expired-before-send');
                 this.log.warn(`UDP ${source} setPilot: expired signed command was not sent`);
                 this.WIZ__FINISH_SIGNED_WRITE(ip, queue, false);
                 return;
             }
             if (!realip) {
+                this.WIZ__TRACE_SIGNED_WRITE(source, write, 'address-unresolved');
                 this.log.warn(`UDP ${source} setPilot: could not resolve device address`);
                 return;
             }
@@ -1159,14 +1409,18 @@ class Signifylights extends utils.Adapter {
             const endpoint = this.WIZ__ASSIGN_ADDRESS(ip, realip);
             this.SOCKETS[38899].send(buffer, 0, buffer.length, 38899, realip, err => {
                 if (err && isCurrent() && this.deviceEndpoints.get(ip) === endpoint) {
+                    this.WIZ__TRACE_SIGNED_WRITE(`${realip}:38899`, write, 'send-callback-error');
                     this.log.warn(`UDP ${source} setPilot: signed send failed`);
                 }
             });
             write.firstSentAt ??= sigTs;
             write.endpoint = endpoint;
             write.sentParams = params;
+            write.lastSendAt = performance.now();
+            this.WIZ__TRACE_SIGNED_WRITE(`${realip}:38899`, write, 'sent');
         } catch {
             if (isCurrent()) {
+                this.WIZ__TRACE_SIGNED_WRITE(source, write, 'send-threw');
                 this.log.warn(`UDP ${source} setPilot: signed send failed; check the device address and UDP socket`);
                 if (!write.timer) {
                     this.WIZ__FINISH_SIGNED_WRITE(ip, queue, write.firstSentAt !== undefined);
@@ -1239,19 +1493,27 @@ class Signifylights extends utils.Adapter {
             this.WIZ__QUEUE_MESSAGE('setPilot', this.WIZ__GET_MESSAGEID(), params, client_ip, 38899);
             return;
         }
+        const writeId = this.stateWriteTraceId ?? randomUUID();
         if (home !== 'home1' && home !== 'home2') {
+            this.WIZ__TRACE_SIGNED_WRITE(`${client_ip}:38899`, undefined, 'invalid-home', ` write=${writeId}`);
             this.log.warn(`UDP ${client_ip}:38899 setPilot: select a valid WiZ signing home in the device settings`);
             return;
         }
         const key = home === 'home1' ? this.config.udpSigningKey : this.config.udpSigningKey2;
         if (typeof key !== 'string' || key.length !== 32 || !/^[0-9a-f]+$/i.test(key)) {
+            this.WIZ__TRACE_SIGNED_WRITE(
+                `${client_ip}:38899`,
+                undefined,
+                'invalid-key-configuration',
+                ` write=${writeId}`,
+            );
             const number = home === 'home1' ? 1 : 2;
             this.log.warn(
                 `UDP ${client_ip}:38899 setPilot: enter the 32-character hexadecimal UDP signing key for WiZ home ${number} in Main settings`,
             );
             return;
         }
-        this.WIZ__QUEUE_SIGNED_WRITE(client_ip, Buffer.from(key, 'hex'), params, kind);
+        this.WIZ__QUEUE_SIGNED_WRITE(client_ip, Buffer.from(key, 'hex'), params, kind, writeId);
     }
 
     WIZ__GETSYSTEMCONFIG(client_ip) {
@@ -1560,14 +1822,34 @@ class Signifylights extends utils.Adapter {
             if (state.ack == false) {
                 const state_name = id.split('.').slice(-2).join('.');
 
-                // The evaluated handler references this variable by name.
-                // eslint-disable-next-line @typescript-eslint/no-unused-vars
                 const client_ip = id.split('.').slice(2, 3).join().replace(/_/g, '.');
 
                 // The evaluated handler references this variable by name.
                 // eslint-disable-next-line @typescript-eslint/no-unused-vars
                 const state_value = state.val;
-                eval(AllDeviceAttributes.get_on_function(state_name));
+                const previousTrace = this.stateWriteTraceId;
+                this.stateWriteTraceId = undefined;
+                if (this.WIZ__DEBUG_ENABLED() && CONTROL_STATES.has(state_name) && this.WIZ__USES_SIGNING(client_ip)) {
+                    const from = state.from;
+                    const sender =
+                        typeof from === 'string' &&
+                        from.length <= 64 &&
+                        from.match(/^system\.adapter\.[a-z][a-z0-9_-]{0,39}\.\d{1,5}$/)?.[0] === from
+                            ? from
+                            : from === undefined
+                              ? 'missing'
+                              : 'other';
+                    this.stateWriteTraceId = randomUUID();
+                    this.log.debug(
+                        `stateChange control=${state_name} ack=${state.ack === false ? 'false' : 'other'} from=${sender} write=${this.stateWriteTraceId}`,
+                    );
+                }
+                // Signed handlers enqueue synchronously, including writes whose parameters are prepared later.
+                try {
+                    eval(AllDeviceAttributes.get_on_function(state_name));
+                } finally {
+                    this.stateWriteTraceId = previousTrace;
+                }
                 //this.log.info(`state ${state_name} changed: ${state.val} (ack = ${state.ack}) ${JSON.stringify(state)}`);
             }
         } else {

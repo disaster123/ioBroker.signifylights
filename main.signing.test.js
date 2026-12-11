@@ -24,13 +24,22 @@ const timestamp = 1790441723;
 function fixture(config = {}) {
     const adapter = createAdapter({});
     const logs = [];
+    const warnings = [];
     const sends = [];
     const timers = [];
     const readbacks = [];
     const delays = [];
     const updates = [];
     const log = value => logs.push(value);
-    adapter.log = { warn: log, debug: log, error: log, info: log };
+    adapter.log = {
+        warn: value => {
+            warnings.push(value);
+            log(value);
+        },
+        debug: log,
+        error: log,
+        info: log,
+    };
     adapter.config = {
         ...defaults,
         udpSigningKey: key1,
@@ -69,7 +78,7 @@ function fixture(config = {}) {
     const receive = (reply, address = home1, sourcePort = port) => {
         adapter.WIZ__RECEIVE_MESSAGE(Buffer.from(JSON.stringify(reply)), { address, port: sourcePort });
     };
-    return { adapter, logs, sends, timers, readbacks, delays, updates, receive, updateStates };
+    return { adapter, logs, warnings, sends, timers, readbacks, delays, updates, receive, updateStates };
 }
 
 function signedWire(params, key = key1, sigTs = timestamp) {
@@ -422,8 +431,81 @@ describe('WiZ signed UDP writes', () => {
         });
     }
 
+    it('accepts authenticated replies more than five and up to 60 seconds behind with a legacy config', async () => {
+        for (const secondsBehind of [6, 60]) {
+            const f = fixture();
+            delete f.adapter.config.signedReplyClockSkewSeconds;
+            f.adapter.WIZ__SET_STATE(home1, true);
+            await flush();
+
+            f.receive(signedReply('result', { success: true }, timestamp - secondsBehind));
+            assert.deepEqual(f.updates, [{ address: home1, online: true }]);
+            assert.deepEqual(f.warnings, []);
+        }
+    });
+
+    it('warns for each reply above the configured tolerance, measured from the first send across retries', async () => {
+        const f = fixture({ signedReplyClockSkewSeconds: 10 });
+        f.adapter.WIZ__SET_STATE(home1, true);
+        await flush();
+        now += 2000;
+        f.timers[0]();
+        await flush();
+        assert.equal(f.sends.length, 2);
+
+        const result = signedReply('result', { success: true }, timestamp - 11);
+        const deviceMessage = 'private device message';
+        const error = signedReply('error', { code: -32602, message: deviceMessage }, timestamp - 12);
+        f.receive(result);
+        f.receive(error);
+        assert.deepEqual(f.updates, []);
+        assert.equal(f.warnings.length, 2);
+        for (const [index, secondsBehind] of [11, 12].entries()) {
+            assert.match(f.warnings[index], /discarded signed reply due to clock skew/);
+            assert.ok(f.warnings[index].includes(`${secondsBehind} s behind the first send (configured tolerance 10 s)`));
+            assert.match(f.warnings[index], /time synchronization.*adapter instance settings/);
+        }
+        for (const secret of [key1, result.hmac, error.hmac, deviceMessage]) {
+            assert.ok(!f.warnings.join().includes(secret));
+        }
+        assert.equal(f.logs.filter(line => line.includes('stale signed reply ignored')).length, 2);
+
+        f.receive(signedReply('result', { success: true }, timestamp - 10));
+        assert.deepEqual(f.updates, [{ address: home1, online: true }]);
+    });
+
+    it('enforces explicit zero and continues to accept same-second and future timestamps', async () => {
+        for (const sigTs of [timestamp, timestamp + 120]) {
+            const f = fixture({ signedReplyClockSkewSeconds: 0 });
+            f.adapter.WIZ__SET_STATE(home1, true);
+            await flush();
+
+            f.receive(signedReply('result', { success: true }, timestamp - 1));
+            assert.deepEqual(f.updates, []);
+            assert.match(f.warnings[0], /configured tolerance 0 s/);
+            f.receive(signedReply('result', { success: true }, sigTs));
+            assert.deepEqual(f.updates, [{ address: home1, online: true }]);
+            assert.equal(f.warnings.length, 1);
+        }
+    });
+
+    it('uses the 60-second default for invalid saved tolerances', async () => {
+        for (const value of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '120', '', null, false, {}]) {
+            const f = fixture({ signedReplyClockSkewSeconds: value });
+            f.adapter.WIZ__SET_STATE(home1, true);
+            await flush();
+
+            f.receive(signedReply('result', { success: true }, timestamp - 61));
+            assert.deepEqual(f.updates, []);
+            assert.match(f.warnings[0], /configured tolerance 60 s/);
+            f.receive(signedReply('result', { success: true }, timestamp - 60));
+            assert.deepEqual(f.updates, [{ address: home1, online: true }]);
+            assert.equal(f.warnings.length, 1);
+        }
+    });
+
     it('regenerates signatures, drains late replies and sends queued writes in order', async () => {
-        const f = fixture();
+        const f = fixture({ signedReplyClockSkewSeconds: 5 });
         f.adapter.WIZ__SET_STATE(home1, true);
         f.adapter.WIZ__SET_DIMMING(home1, 42);
         f.adapter.WIZ__SET_STATE(home1, false);
