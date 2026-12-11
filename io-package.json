@@ -167,6 +167,7 @@
     "devices": [],
     "udpSigningKey": "",
     "udpSigningKey2": "",
+    "signedReplyClockSkewSeconds": 60,
     "udpip": "",
     "udpmac": "",
     "bind_ip": "0.0.0.0",

@@ -34,7 +34,8 @@
 						;
 				} else {
 					// do not call onChange direct, because onChange could expect some arguments
-					$key.val(settings[id])
+					var value = id === 'signedReplyClockSkewSeconds' ? settings[id] ?? $key[0].defaultValue : settings[id];
+					$key.val(value)
 						.on('change', () => onChange())
 						.on('keyup', () => onChange())
 						;
@@ -51,6 +52,7 @@
 
 		// This will be called by the admin adapter when the user presses the save button
 		function save(callback) {
+			if (!document.getElementById('signedReplyClockSkewSeconds').reportValidity()) return;
 			// example: select elements with class=value and build settings object
 			var obj = {};
 			$('.value').each(function () {
@@ -134,6 +136,12 @@
 				<div class="col s12 m6 input-field">
 					<input type="password" class="value" id="udpSigningKey2" autocomplete="new-password" />
 					<label for="udpSigningKey2" class="translate">WiZ home 2 UDP signing key</label>
+				</div>
+			</div>
+			<div class="row">
+				<div class="col s12 m8 l6 input-field">
+					<input type="number" class="value" id="signedReplyClockSkewSeconds" value="60" min="0" max="9007199254740991" step="1" required />
+					<label for="signedReplyClockSkewSeconds" class="translate">Signed reply clock skew tolerance (s)</label>
 				</div>
 			</div>
 		</div>

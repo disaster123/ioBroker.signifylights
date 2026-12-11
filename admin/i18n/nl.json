@@ -9,6 +9,7 @@
     "polling_intervall": "polling-interval (sec)",
     "register_devices": "registreer apparaten voor automatische update",
     "settings": "Adapter instellingen",
+    "Signed reply clock skew tolerance (s)": "Tolerantie voor klokafwijking bij ondertekende antwoorden (s)",
     "signifylights adapter settings": "Adapterinstellingen voor signifylights",
     "UDP signing": "UDP-ondertekening",
     "Unsigned": "Onondertekend",
