@@ -17,7 +17,6 @@ function deviceAdapter(moduleValue, { poll = false } = {}) {
     const errors = [];
     adapter.log = { debug: () => {}, error: error => errors.push(error) };
     adapter.getStateAsync = async id => id.endsWith('moduleName') ? { val: moduleValue } : null;
-    adapter.getObjectAsync = async () => null;
     adapter.extendObjectAsync = async () => {};
     adapter.setTimeout = () => 1;
     adapter.WIZ__GETSYSTEMCONFIG = () => {};
@@ -44,10 +43,11 @@ describe('Device scene IDs', () => {
         // Model the object merge and replacement APIs separately from the state store.
         adapter.extendObjectAsync = async (id, object) => {
             const previous = objects.get(id);
-            objects.set(
-                id,
-                structuredClone({ ...previous, ...object, common: { ...previous?.common, ...object.common } }),
-            );
+            const common = { ...previous?.common, ...object.common };
+            if (previous?.common?.states && object.common.states) {
+                common.states = { ...previous.common.states, ...object.common.states };
+            }
+            objects.set(id, structuredClone({ ...previous, ...object, common }));
         };
         adapter.setObjectAsync = async (id, object) => {
             replacements.push(id);
@@ -78,7 +78,7 @@ describe('Device scene IDs', () => {
             type: 'state',
             common: {
                 ...defaults['led.sceneId'].common,
-                name: 'Living room scene',
+                desc: 'Living room scene',
                 custom: { 'history.0': { enabled: true } },
                 states: { ...defaults['led.sceneId'].common.states, 201: 'Custom scene' },
             },
@@ -121,10 +121,30 @@ describe('Device scene IDs', () => {
             { method: 'setPilot', params: { sceneid: 201 } },
         ]);
         assert.deepEqual(errors, []);
+    });
+
+    it('removes the 999 workaround while applying the schema on every initialization', async () => {
+        const { adapter, errors, objects, replacements } = sceneDevice();
+        const schema = defaults['led.sceneId'].common;
+        objects.set(sceneId, {
+            type: 'state',
+            common: { ...schema, min: 1, max: 999, states: { 1: 'Old label', 201: 'Custom scene' } },
+        });
 
         await adapter.WIZ__INIT_DEVICE(host, 'Lamp');
+
+        const expectedCommon = { ...schema, states: { ...schema.states, 201: 'Custom scene' } };
         assert.deepEqual(replacements, [sceneId]);
-        assert.deepEqual(objects.get(sceneId), sceneObject);
+        assert.deepEqual(objects.get(sceneId).common, expectedCommon);
+
+        // A later initialization still applies schema changes after max is gone.
+        objects.get(sceneId).common.min = 1;
+
+        await adapter.WIZ__INIT_DEVICE(host, 'Lamp');
+
+        assert.deepEqual(errors, []);
+        assert.deepEqual(replacements, [sceneId]);
+        assert.deepEqual(objects.get(sceneId).common, expectedCommon);
     });
 });
 
