@@ -118,6 +118,7 @@ their diagnostic logging.
 - (disaster123) Kept active scenes running on all-zero channel edits and refreshed reported states after signed color rejections. (#156)
 - (disaster123) Preserved remembered static RGB when leaving a signed WiZ scene through a white channel edit. (#156)
 - (disaster123) Log one periodic status polling warning per device outage and an info message on recovery. (#158)
+- (disaster123) Removed the upper limit on scene IDs for new and existing devices so they can use scenes such as 201. (#160)
 
 ### 1.0.2 (2026-09-13)
 - (disaster123) Hue changes now preserve the current saturation and brightness.
