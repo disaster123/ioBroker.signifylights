@@ -172,6 +172,297 @@ describe('WiZ signed UDP writes', () => {
         assert.equal(f.sends.at(-1).wire, signedWire({ r: 100, g: 25, b: 200 }));
     });
 
+    it('switches from Ocean with a single RGB channel and no remembered color', async () => {
+        const f = fixture({ polling_intervall: 0, register_devices: false });
+        const sceneState = 'signifylights.0.192_0_2_1.led.sceneId';
+        f.adapter.onStateChange(sceneState, { val: 1, ack: false });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.r', { val: 100, ack: false });
+        await flush();
+        assert.deepEqual(f.sends.map(({ wire }) => wire), [signedWire({ sceneid: 1 })]);
+        f.receive(signedReply());
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ r: 100, g: 0, b: 0 }));
+        assert.equal(f.sends.length, 2);
+        assert.ok(f.updates.every(update => update.online === true));
+        f.receive(signedReply());
+        assert.ok(f.updates.every(update => update.online === true));
+        now += 200;
+        f.readbacks[0]();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, r: 100, g: 0, b: 0 } });
+        assert.equal(f.updates.at(-1).sceneId, 0);
+        assert.deepEqual(f.updates.at(-1).rgb, [100, 0, 0]);
+    });
+
+    it('switches from Ocean with a cold white channel and no remembered white pair', async () => {
+        const f = fixture({ polling_intervall: 0, register_devices: false });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 1, ack: false });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.c', { val: 100, ack: false });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.w', { val: 25, ack: false });
+        await flush();
+        assert.deepEqual(f.sends.map(({ wire }) => wire), [signedWire({ sceneid: 1 })]);
+        f.receive(signedReply());
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ w: 0, c: 100 }));
+        f.receive(signedReply());
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ w: 25, c: 100 }));
+        f.receive(signedReply());
+        assert.ok(f.updates.every(update => update.online === true));
+        now += 200;
+        f.readbacks[0]();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, w: 25, c: 100 } });
+        assert.deepEqual(f.updates.at(-1), { address: home1, sceneId: 0, w: 25, c: 100 });
+    });
+
+    it('keeps the active scene and reads back channel states when an individual zero would send all zeros', async () => {
+        for (const [channel, reportedValue] of [
+            ['r', 80],
+            ['c', 0],
+        ]) {
+            const f = fixture({ polling_intervall: 0, register_devices: false });
+            const states = new Map();
+            f.adapter.WIZ__UPDATE_STATES = f.updateStates;
+            f.adapter.setState = (id, value) => states.set(id, value);
+            if (channel === 'c') {
+                f.adapter.WIZ__GETPILOT(home1);
+                await flush();
+                f.receive({ method: 'getPilot', result: { sceneId: 0, r: 90, g: 25, b: 0 } });
+            }
+            f.adapter.WIZ__GETPILOT(home1);
+            await flush();
+            f.receive({ method: 'getPilot', result: { sceneId: 1, [channel]: 42 } });
+
+            const state = `192_0_2_1.led.${channel}`;
+            const requested = { val: 0, ack: false };
+            const sentBeforeEdit = f.sends.length;
+            states.set(state, requested);
+            f.adapter.onStateChange(`signifylights.0.${state}`, requested);
+            await flush();
+            assert.equal(f.sends.length, sentBeforeEdit);
+            assert.deepEqual(states.get(state), requested);
+            assert.equal(f.readbacks.length, 1);
+
+            now += 200;
+            f.readbacks[0]();
+            f.receive({ method: 'getPilot', result: { sceneId: 1, [channel]: reportedValue } });
+            assert.deepEqual(f.sends.slice(sentBeforeEdit).map(({ wire }) => JSON.parse(wire).method), ['getPilot']);
+            assert.deepEqual(states.get(state), { val: reportedValue, ack: true });
+            assert.deepEqual(states.get('192_0_2_1.led.sceneId'), { val: 1, ack: true });
+            assert.deepEqual(states.get('192_0_2_1.led.g'), channel === 'c' ? { val: 25, ack: true } : undefined);
+        }
+    });
+
+    it('sends zero channel values with a nonzero scene companion or while already static', async () => {
+        for (const { channel, previous, expected, fromScene } of [
+            { channel: 'r', previous: { r: 120, g: 25, b: 0 }, expected: { r: 0, g: 25, b: 0 }, fromScene: true },
+            { channel: 'c', previous: { w: 60, c: 25 }, expected: { w: 60, c: 0 }, fromScene: true },
+            { channel: 'r', previous: { r: 120, g: 0, b: 0 }, expected: { r: 0, g: 0, b: 0 }, fromScene: false },
+            { channel: 'c', previous: { w: 0, c: 25 }, expected: { w: 0, c: 0 }, fromScene: false },
+        ]) {
+            const f = fixture();
+            f.adapter.WIZ__GETPILOT(home1);
+            await flush();
+            f.receive({ method: 'getPilot', result: { sceneId: 0, ...previous } });
+            if (fromScene) {
+                f.adapter.WIZ__GETPILOT(home1);
+                await flush();
+                f.receive({ method: 'getPilot', result: { sceneId: 1 } });
+            }
+            f.adapter.onStateChange(`signifylights.0.192_0_2_1.led.${channel}`, { val: 0, ack: false });
+            await flush();
+            assert.equal(f.sends.at(-1).wire, signedWire(expected));
+            f.receive(signedReply());
+            assert.equal(f.readbacks.length, 1);
+        }
+    });
+
+    it('reads back an authenticated color rejection without applying it or running a dependent edit', async () => {
+        const f = fixture({ polling_intervall: 0, register_devices: false });
+        const states = new Map();
+        f.adapter.WIZ__UPDATE_STATES = f.updateStates;
+        f.adapter.setState = (id, value) => states.set(id, value);
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { sceneId: 1, r: 60 } });
+
+        const state = '192_0_2_1.led.r';
+        const requested = { val: 100, ack: false };
+        states.set(state, requested);
+        f.adapter.onStateChange(`signifylights.0.${state}`, requested);
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.g', { val: 100, ack: false });
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ r: 100, g: 0, b: 0 }));
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive(signedReply('error', { code: -32600 }, timestamp, key2));
+        assert.equal(f.readbacks.length, 0);
+
+        f.receive(signedReply('error', { code: -32600 }));
+        await flush();
+        assert.equal(f.sends.length, 3);
+        assert.match(f.logs.join(), /prerequisite did not succeed/);
+        f.receive({ method: 'getPilot', result: { sceneId: 0, r: 100 } });
+        assert.deepEqual(states.get(state), requested);
+
+        now += 200;
+        f.readbacks[0]();
+        f.receive({ method: 'getPilot', result: { sceneId: 1, r: 0 } });
+        assert.deepEqual(states.get(state), { val: 0, ack: true });
+        assert.deepEqual(states.get('192_0_2_1.led.sceneId'), { val: 1, ack: true });
+    });
+
+    it('retains the last static RGB and white companion when a white edit leaves a scene', async () => {
+        const f = fixture();
+        const rgb = { r: 90, g: 20, b: 0 };
+        const animation = { r: 0, g: 240, b: 99, w: 10, c: 200 };
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, ...rgb, w: 80, c: 30 } });
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { speed: 80, ...animation } });
+        f.adapter.WIZ__SET_SCENE(home1, 1);
+        await flush();
+        f.receive(signedReply());
+        now += 200;
+        f.readbacks[0]();
+        f.receive({ method: 'getPilot', result: animation });
+
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.c', { val: 100, ack: false });
+        await flush();
+        const mixed = { ...rgb, w: 80, c: 100 };
+        assert.equal(f.sends.at(-1).wire, signedWire(mixed, key1, timestamp + 1));
+        f.receive(signedReply('result', { success: true }, timestamp + 1));
+        now += 200;
+        f.readbacks[1]();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, ...mixed } });
+        assert.equal(f.updates.at(-1).sceneId, 0);
+        assert.deepEqual(f.updates.at(-1).rgb, [90, 20, 0]);
+    });
+
+    it('uses the last static white pair for a warm white edit during a scene', async () => {
+        const f = fixture();
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, temp: 3400, w: 80, c: 30 } });
+        f.adapter.WIZ__SET_SCENE(home1, 1);
+        await flush();
+        f.receive(signedReply());
+        now += 200;
+        f.readbacks[0]();
+        // Animation reports can include all the color channels without repeating the scene.
+        f.receive({ method: 'getPilot', result: { r: 0, g: 240, b: 99, w: 10, c: 200 } });
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.w', { val: 100, ack: false });
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ w: 100, c: 30 }, key1, timestamp + 1));
+    });
+
+    it('uses the last static RGB for scene channel edits even when animation reports omit the scene', async () => {
+        const f = fixture();
+        f.adapter.WIZ__GETPILOT(home1);
+        await flush();
+        f.receive({ method: 'getPilot', result: { sceneId: 0, r: 255, g: 11, b: 20 } });
+        f.adapter.WIZ__SET_SCENE(home1, 1);
+        await flush();
+        f.receive(signedReply());
+        now += 200;
+        f.readbacks[0]();
+        f.receive({ method: 'getPilot', result: { r: 0, g: 240, b: 99 } });
+        now += 800;
+        f.receive({ method: 'syncPilot', params: { r: 0, g: 241, b: 99 } });
+        assert.equal(f.updates.at(-1).sceneId, undefined);
+        f.adapter.onStateChange('signifylights.0.192_0_2_1.led.b', { val: 100, ack: false });
+        await flush();
+        assert.equal(f.sends.at(-1).wire, signedWire({ r: 255, g: 11, b: 100 }, key1, timestamp + 1));
+    });
+
+    it('uses static saturation and value for hue from a scene and skips when only scene RGB is known', async () => {
+        for (const remembered of [true, false]) {
+            const f = fixture();
+            if (remembered) {
+                f.adapter.WIZ__GETPILOT(home1);
+                await flush();
+                f.receive({ method: 'getPilot', result: { sceneId: 0, r: 204, g: 102, b: 51 } });
+            }
+            const ocean = { sceneId: 1, r: 0, g: 255, b: 0 };
+            f.adapter.WIZ__GETPILOT(home1);
+            await flush();
+            f.receive({ method: 'getPilot', result: ocean });
+            f.adapter.WIZ__SET_COLOR_HUE(home1, 240);
+            await flush();
+            if (remembered) {
+                assert.equal(f.sends.at(-1).wire, signedWire({ r: 51, g: 51, b: 204 }));
+            } else {
+                assert.equal(JSON.parse(f.sends.at(-1).wire).method, 'getPilot');
+                f.receive({ method: 'getPilot', result: ocean });
+                await flush();
+                assert.ok(f.sends.every(({ wire }) => JSON.parse(wire).method === 'getPilot'));
+                assert.match(f.logs.join(), /current RGB color is missing/);
+            }
+        }
+    });
+
+    it('selects the most recent static color for signed scene zero and uses a non-black fallback', async () => {
+        const rgb = { r: 100, g: 40, b: 1 };
+        for (const [status, expected] of [
+            [rgb, rgb],
+            [{ temp: 4200, w: 17, c: 95 }, { temp: 4200 }],
+            [{ temp: 2700, r: 0, g: 0, b: 0 }, { temp: 2700 }],
+            [{ r: 0, g: 0, b: 0 }, { r: 255, g: 255, b: 255 }],
+            [{ sceneId: 1, temp: 2700, ...rgb }, { r: 255, g: 255, b: 255 }],
+            [{ sceneId: 1 }, { temp: 3000 }],
+        ]) {
+            const f = fixture();
+            f.adapter.WIZ__GETPILOT(home1);
+            await flush();
+            f.receive({ method: 'getPilot', result: { sceneId: 0, ...status } });
+            f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 1, ack: false });
+            f.adapter.onStateChange('signifylights.0.192_0_2_1.led.sceneId', { val: 0, ack: false });
+            await flush();
+            assert.equal(f.sends.at(-1).wire, signedWire({ sceneid: 1 }));
+            f.receive(signedReply());
+            await flush();
+            assert.equal(f.sends.at(-1).wire, signedWire(expected));
+            const before = f.updates.length;
+            f.receive(signedReply('result', { success: true }, timestamp, key2));
+            assert.equal(f.updates.length, before);
+            f.receive(signedReply());
+            assert.deepEqual(f.updates.slice(before), [{ address: home1, online: true }]);
+            f.receive({ method: 'syncPilot', params: { sceneId: 1, r: 0, g: 240, b: 99 } });
+            assert.deepEqual(f.updates.at(-1), { address: home1 });
+        }
+    });
+
+    it('keeps a rejected scene-zero command from supplying state to a queued channel edit', async () => {
+        const f = fixture();
+        f.adapter.WIZ__SET_COLORTEMP(home1, 4200);
+        f.adapter.WIZ__SET_SCENE(home1, 1);
+        f.adapter.WIZ__SET_SCENE(home1, 0);
+        f.adapter.WIZ__SET_COLOR(home1, 'r', 100);
+        await flush();
+        for (const params of [{ temp: 4200 }, { sceneid: 1 }]) {
+            assert.equal(f.sends.at(-1).wire, signedWire(params));
+            f.receive(signedReply());
+            await flush();
+        }
+        assert.equal(f.sends.at(-1).wire, signedWire({ temp: 4200 }));
+        f.receive(signedReply('error', { code: -32602 }));
+        await flush();
+        assert.equal(f.sends.length, 3);
+        assert.match(f.logs.join(), /prerequisite did not succeed/);
+        assert.ok(f.updates.every(update => update.online === true));
+    });
+
+    it('retains the legacy scene-zero payload for unsigned devices', async () => {
+        const f = fixture();
+        f.adapter.WIZ__SET_SCENE(legacy, 0);
+        await flush();
+        const command = JSON.parse(f.sends.at(-1).wire);
+        assert.equal(command.method, 'setPilot');
+        assert.deepEqual(command.params, { sceneid: 0 });
+        assert.equal(command.hmac, undefined);
+    });
+
     it('reads back unknown or partial RGB without borrowing remembered companions', async () => {
         for (const status of [{ sceneId: 0, state: true }, { sceneId: 0, w: 80 }, { sceneId: 0, r: 23, w: 80, c: 10 }]) {
             const f = fixture();
