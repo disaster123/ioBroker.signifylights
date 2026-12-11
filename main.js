@@ -1687,11 +1687,20 @@ class Signifylights extends utils.Adapter {
                         });
                     }
 
-                    //this.log.debug(`-> CREATE STATE: ${deviceId}.${statename}`);
-                    await this.extendObjectAsync(`${deviceId}.${statename}`, {
+                    const stateId = `${deviceId}.${statename}`;
+                    await this.extendObjectAsync(stateId, {
                         type: 'state',
                         common: state.common,
                     });
+
+                    if (statename === AllDeviceAttributes.conv_wiz_iob.sceneId) {
+                        const sceneObject = await this.getObjectAsync(stateId);
+                        if (sceneObject?.type === 'state' && Object.hasOwn(sceneObject.common, 'max')) {
+                            // extendObjectAsync merges common and keeps the omitted max.
+                            delete sceneObject.common.max;
+                            await this.setObjectAsync(stateId, sceneObject);
+                        }
+                    }
                 }
             }
 
