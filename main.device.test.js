@@ -50,6 +50,7 @@ describe('Device scene IDs', () => {
             objects.set(id, structuredClone({ ...previous, ...object, common }));
         };
         adapter.setObjectAsync = async (id, object) => {
+            assert.ok(object.native, 'setObjectAsync requires native');
             replacements.push(id);
             objects.set(id, structuredClone(object));
         };
@@ -123,7 +124,7 @@ describe('Device scene IDs', () => {
         assert.deepEqual(errors, []);
     });
 
-    it('removes the 999 workaround while applying the schema on every initialization', async () => {
+    it('supplies native when migrating a legacy scene without native and keeps the migration idempotent', async () => {
         const { adapter, errors, objects, replacements } = sceneDevice();
         const schema = defaults['led.sceneId'].common;
         objects.set(sceneId, {
@@ -134,8 +135,9 @@ describe('Device scene IDs', () => {
         await adapter.WIZ__INIT_DEVICE(host, 'Lamp');
 
         const expectedCommon = { ...schema, states: { ...schema.states, 201: 'Custom scene' } };
+        assert.deepEqual(errors, []);
         assert.deepEqual(replacements, [sceneId]);
-        assert.deepEqual(objects.get(sceneId).common, expectedCommon);
+        assert.deepEqual(objects.get(sceneId), { type: 'state', common: expectedCommon, native: {} });
 
         // A later initialization still applies schema changes after max is gone.
         objects.get(sceneId).common.min = 1;
@@ -144,7 +146,7 @@ describe('Device scene IDs', () => {
 
         assert.deepEqual(errors, []);
         assert.deepEqual(replacements, [sceneId]);
-        assert.deepEqual(objects.get(sceneId).common, expectedCommon);
+        assert.deepEqual(objects.get(sceneId), { type: 'state', common: expectedCommon, native: {} });
     });
 });
 
