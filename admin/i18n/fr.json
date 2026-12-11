@@ -57,5 +57,7 @@
     "setup-online-help": "Temps en secondes avant expiration de l’état en ligne. Saisissez 0 pour désactiver l’expiration.",
     "setup-skew-help": "Âge maximal d’une réponse signée par rapport à l’écriture. La valeur par défaut est 60 secondes. Vérifiez la synchronisation des horloges avant de l’augmenter.",
     "setup-skew-error": "Saisissez un nombre entier de 0 à 9007199254740991 secondes.",
-    "setup-device-address": "Adresse IPv4 ou nom d’hôte"
+    "setup-device-address": "Adresse IPv4 ou nom d’hôte",
+    "setup-device-name": "Nom",
+    "setup-device-active": "Actif"
 }

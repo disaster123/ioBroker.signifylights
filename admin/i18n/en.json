@@ -57,5 +57,7 @@
     "setup-online-help": "Time in seconds before a device's online state expires. Set to 0 to disable expiry.",
     "setup-skew-help": "Allowed age of a signed reply relative to the write. Default is 60 seconds. Check clock synchronization before increasing it.",
     "setup-skew-error": "Enter a whole number from 0 to 9007199254740991 seconds.",
-    "setup-device-address": "IPv4 address or hostname"
+    "setup-device-address": "IPv4 address or hostname",
+    "setup-device-name": "Name",
+    "setup-device-active": "Active"
 }

@@ -57,5 +57,7 @@
     "setup-online-help": "Tempo in secondi prima della scadenza dello stato online. Imposta 0 per disabilitare la scadenza.",
     "setup-skew-help": "Età massima di una risposta firmata rispetto alla scrittura. Il valore predefinito è 60 secondi. Controlla la sincronizzazione degli orologi prima di aumentarlo.",
     "setup-skew-error": "Inserisci un numero intero da 0 a 9007199254740991 secondi.",
-    "setup-device-address": "Indirizzo IPv4 o nome host"
+    "setup-device-address": "Indirizzo IPv4 o nome host",
+    "setup-device-name": "Nome",
+    "setup-device-active": "Attivo"
 }

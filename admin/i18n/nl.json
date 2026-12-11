@@ -57,5 +57,7 @@
     "setup-online-help": "Tijd in seconden voordat de onlinestatus verloopt. Gebruik 0 om verlopen uit te schakelen.",
     "setup-skew-help": "Toegestane leeftijd van een ondertekend antwoord ten opzichte van het schrijfverzoek. Standaard 60 seconden. Controleer de kloksynchronisatie voordat je dit verhoogt.",
     "setup-skew-error": "Voer een geheel aantal seconden in van 0 tot 9007199254740991.",
-    "setup-device-address": "IPv4-adres of hostnaam"
+    "setup-device-address": "IPv4-adres of hostnaam",
+    "setup-device-name": "Naam",
+    "setup-device-active": "Actief"
 }
