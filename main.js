@@ -17,6 +17,7 @@ const AllDeviceAttributes = require('./lib/AllDeviceAttributes.js'); // Load att
 const ColorConv = require('./lib/colorconv.js'); // Load attribute library
 
 const dgram = require('node:dgram');
+const { interfaceOptions, testConnection } = require('./lib/setup.js');
 const { signedReplyClockSkewSeconds: DEFAULT_SIGNED_REPLY_CLOCK_SKEW } = require('./io-package.json').native;
 
 const MAX_SIGNED_WRITES = 16;
@@ -289,6 +290,9 @@ class Signifylights extends utils.Adapter {
         this.udpTraceWindows = new Map();
         this.recentPilotRequests = [];
         this.stopping = false;
+        this.connectionTest = new AbortController();
+        this.connectionTestBusy = false;
+        this.nextConnectionTest = 0;
         this.ipmap = {}; // Resolved source address to configured device.
         this.maxAttempt = 10;
         this.sendTimeout = 1000;
@@ -303,7 +307,7 @@ class Signifylights extends utils.Adapter {
         this.on('ready', this.onReady.bind(this));
         this.on('stateChange', this.onStateChange.bind(this));
         // this.on("objectChange", this.onObjectChange.bind(this));
-        // this.on("message", this.onMessage.bind(this));
+        this.on('message', this.onSetupMessage.bind(this));
         this.on('unload', this.onUnload.bind(this));
     }
 
@@ -1592,7 +1596,7 @@ class Signifylights extends utils.Adapter {
             );
             const number = home === 'home1' ? 1 : 2;
             this.log.warn(
-                `UDP ${client_ip}:38899 setPilot: enter the 32-character hexadecimal UDP signing key for WiZ home ${number} in Main settings`,
+                `UDP ${client_ip}:38899 setPilot: enter the 32-character hexadecimal UDP signing key for WiZ home ${number} in Devices`,
             );
             return;
         }
@@ -1863,6 +1867,39 @@ class Signifylights extends utils.Adapter {
         return await this.getStateAsync(`${client_ip}.${key}`);
     }
 
+    /** @param {ioBroker.Message} message Admin JSON Config request */
+    async onSetupMessage(message) {
+        if (!message?.callback || !/^system\.adapter\.admin\.\d+$/.test(message.from)) {
+            return;
+        }
+        if (message.command === 'setupInterfaces') {
+            const options = this.stopping ? [] : interfaceOptions(message.message?.forPush === true);
+            this.sendTo(message.from, message.command, options, message.callback);
+        } else if (message.command === 'testDeviceConnection') {
+            let result;
+            if (this.stopping) {
+                result = 'stopped';
+            } else if (this.connectionTestBusy || Date.now() < this.nextConnectionTest) {
+                result = 'busy';
+            } else {
+                this.connectionTestBusy = true;
+                this.nextConnectionTest = Date.now() + 1000;
+                try {
+                    result = await testConnection(
+                        message.message?.address,
+                        this.config.bind_ip,
+                        this.connectionTest.signal,
+                    );
+                } finally {
+                    this.connectionTestBusy = false;
+                }
+            }
+            // An empty native result lets Admin 7.6 show the translated success once without changing settings.
+            const response = result === 'reachable' ? { result, native: {} } : { error: result };
+            this.sendTo(message.from, message.command, response, message.callback);
+        }
+    }
+
     /**
      * Is called when databases are connected and adapter received configuration.
      */
@@ -1911,6 +1948,7 @@ class Signifylights extends utils.Adapter {
      */
     onUnload(callback) {
         this.stopping = true;
+        this.connectionTest.abort();
         try {
             for (const queue of this.signedWrites.values()) {
                 this.clearTimeout(queue.active?.timer);

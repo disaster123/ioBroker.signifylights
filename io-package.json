@@ -146,8 +146,9 @@
     "compact": true,
     "connectionType": "local",
     "dataSource": "push",
+    "messagebox": true,
     "adminUI": {
-      "config": "materialize"
+      "config": "json"
     },
     "eraseOnUpload": true,
     "dependencies": [
@@ -172,7 +173,7 @@
     "udpmac": "",
     "bind_ip": "0.0.0.0",
     "polling_intervall": 30,
-    "register_devices": true,
+    "register_devices": false,
     "listed_online": 30
   },
   "objects": [],
