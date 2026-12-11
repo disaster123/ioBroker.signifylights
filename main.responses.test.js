@@ -175,6 +175,7 @@ describe('UDP response handling', () => {
         const f = fixture();
         f.adapter.config = { polling_intervall: 30 };
         f.adapter.getStateAsync = async () => null;
+        f.adapter.getObjectAsync = async () => null;
         f.adapter.extendObjectAsync = async () => {};
         f.adapter.WIZ__GETSYSTEMCONFIG = () => {};
         const poller = [];

@@ -1795,6 +1795,14 @@ class Signifylights extends utils.Adapter {
                 deviceStates = eval(`AllDeviceAttributes.${deviceType}()`);
             }
 
+            const sceneStateId = `${deviceId}.${AllDeviceAttributes.conv_wiz_iob.sceneId}`;
+            const sceneObject = await this.getObjectAsync(sceneStateId);
+            if (sceneObject?.type === 'state' && sceneObject.common.max === 32) {
+                // extendObjectAsync merges common and would keep the omitted max.
+                delete sceneObject.common.max;
+                await this.setObjectAsync(sceneStateId, sceneObject);
+            }
+
             if (deviceStates) {
                 await this.extendObjectAsync(deviceId, {
                     type: 'device',
@@ -1824,8 +1832,11 @@ class Signifylights extends utils.Adapter {
                         });
                     }
 
-                    //this.log.debug(`-> CREATE STATE: ${deviceId}.${statename}`);
-                    await this.extendObjectAsync(`${deviceId}.${statename}`, {
+                    const stateId = `${deviceId}.${statename}`;
+                    if (stateId === sceneStateId && sceneObject?.type === 'state') {
+                        continue;
+                    }
+                    await this.extendObjectAsync(stateId, {
                         type: 'state',
                         common: state.common,
                     });

@@ -96,6 +96,27 @@ describe('WiZ signed UDP writes', () => {
 
     afterEach(() => mock.restoreAll());
 
+    it('sends scene 201 in a signed write and publishes it from the readback', async () => {
+        const f = fixture();
+        const sceneState = '192_0_2_1.led.sceneId';
+        const states = new Map();
+        f.adapter.WIZ__UPDATE_STATES = f.updateStates;
+        f.adapter.setState = (id, state) => states.set(id, state);
+
+        f.adapter.onStateChange(`signifylights.0.${sceneState}`, { val: 201, ack: false });
+        await flush();
+        assert.equal(f.sends[0].wire, signedWire({ sceneid: 201 }));
+        f.receive(signedReply());
+        assert.equal(states.has(sceneState), false);
+
+        now += 200;
+        f.readbacks[0]();
+        await flush();
+        assert.equal(JSON.parse(f.sends.at(-1).wire).method, 'getPilot');
+        f.receive({ method: 'getPilot', result: { sceneId: 201 } });
+        assert.deepEqual(states.get(sceneState), { val: 201, ack: true });
+    });
+
     it('switches from a white-only report with one RGB channel and preserves the new companions', async () => {
         const f = fixture();
         f.adapter.WIZ__GETPILOT(home1);
