@@ -1,0 +1,352 @@
+{
+    "type": "tabs",
+    "i18n": true,
+    "items": {
+        "deviceSetup": {
+            "type": "panel",
+            "label": "setup-devices",
+            "items": {
+                "_setup": {
+                    "type": "staticText",
+                    "text": "setup-device-help",
+                    "xs": 12
+                },
+                "_testHelp": {
+                    "type": "staticText",
+                    "text": "setup-test-help",
+                    "xs": 12,
+                    "hidden": "_alive === false"
+                },
+                "_testStopped": {
+                    "type": "staticText",
+                    "text": "setup-test-stopped",
+                    "xs": 12,
+                    "hidden": "_alive === true"
+                },
+                "_nameError": {
+                    "type": "staticText",
+                    "text": "setup-name-error",
+                    "xs": 12,
+                    "hidden": "return !((data.devices || []).some(row => !((data) => (typeof data.name === 'string' && !!data.name.trim()) || data.active != true || (originalData.devices || []).some(d => d.name === data.name && d.ip === data.ip && d.active == true))(row)))",
+                    "validator": "false",
+                    "validatorNoSaveOnError": true,
+                    "validatorErrorText": "setup-name-error",
+                    "style": {
+                        "color": "#a52319"
+                    },
+                    "darkStyle": {
+                        "color": "#ffaca6"
+                    }
+                },
+                "_addressError": {
+                    "type": "staticText",
+                    "text": "setup-address-error",
+                    "xs": 12,
+                    "hidden": "return !((data.devices || []).some(row => !((data) => (typeof data.ip === 'string' && ((typeof data.ip === 'string' && /^(?:(?:25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)$/.test(data.ip) && (+data.ip.split('.')[0] > 0 && +data.ip.split('.')[0] < 224)) || /^(?=.{1,254}$)(?![0-9.]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.?$/i.test(data.ip))) || (!data.ip && data.active != true) || (originalData.devices || []).some(d => d.ip === data.ip && (d.active == true || data.active != true)))(row)))",
+                    "validator": "false",
+                    "validatorNoSaveOnError": true,
+                    "validatorErrorText": "setup-address-error",
+                    "style": {
+                        "color": "#a52319"
+                    },
+                    "darkStyle": {
+                        "color": "#ffaca6"
+                    }
+                },
+                "_homeError": {
+                    "type": "staticText",
+                    "text": "setup-home-error",
+                    "xs": 12,
+                    "hidden": "return !((data.devices || []).some(row => !((data) => data.signingHome === undefined || ['unsigned', 'home1', 'home2'].includes(data.signingHome) || (originalData.devices || []).some(d => d.ip === data.ip && d.signingHome === data.signingHome))(row)))",
+                    "validator": "false",
+                    "validatorNoSaveOnError": true,
+                    "validatorErrorText": "setup-home-error",
+                    "style": {
+                        "color": "#a52319"
+                    },
+                    "darkStyle": {
+                        "color": "#ffaca6"
+                    }
+                },
+                "_duplicateError": {
+                    "type": "staticText",
+                    "text": "setup-duplicate-error",
+                    "xs": 12,
+                    "hidden": "return !((() => {\nconst normalize = value => String(value ?? '').trim().toLowerCase().replace(/\\.$/, '');\nconst count = (rows, key) => (rows || []).filter(d => normalize(d.ip) === key).length;\nreturn (data.devices || []).some(d => { const key = normalize(d.ip); const current = count(data.devices, key); return key && current > 1 && current > count(originalData.devices, key); });\n})())",
+                    "validator": "false",
+                    "validatorNoSaveOnError": true,
+                    "validatorErrorText": "setup-duplicate-error",
+                    "style": {
+                        "color": "#a52319"
+                    },
+                    "darkStyle": {
+                        "color": "#ffaca6"
+                    }
+                },
+                "devices": {
+                    "type": "accordion",
+                    "label": "setup-devices",
+                    "titleAttr": "name",
+                    "xs": 12,
+                    "items": [
+                        {
+                            "attr": "name",
+                            "defaultFunc": "arrayIndex >= (globalData.devices || []).length ? '' : undefined",
+                            "type": "text",
+                            "label": "name",
+                            "trim": false,
+                            "xs": 12,
+                            "md": 6,
+                            "validator": "(typeof data.name === 'string' && !!data.name.trim()) || data.active != true || (originalData.devices || []).some(d => d.name === data.name && d.ip === data.ip && d.active == true)",
+                            "validatorErrorText": "setup-name-error",
+                            "validatorNoSaveOnError": false
+                        },
+                        {
+                            "attr": "ip",
+                            "defaultFunc": "arrayIndex >= (globalData.devices || []).length ? '' : undefined",
+                            "type": "text",
+                            "label": "setup-device-address",
+                            "trim": false,
+                            "xs": 12,
+                            "md": 6,
+                            "validator": "(typeof data.ip === 'string' && ((typeof data.ip === 'string' && /^(?:(?:25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)$/.test(data.ip) && (+data.ip.split('.')[0] > 0 && +data.ip.split('.')[0] < 224)) || /^(?=.{1,254}$)(?![0-9.]+$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.?$/i.test(data.ip))) || (!data.ip && data.active != true) || (originalData.devices || []).some(d => d.ip === data.ip && (d.active == true || data.active != true))",
+                            "validatorErrorText": "setup-address-error",
+                            "validatorNoSaveOnError": false
+                        },
+                        {
+                            "attr": "signingHome",
+                            "type": "select",
+                            "label": "UDP signing",
+                            "xs": 12,
+                            "md": 6,
+                            "defaultFunc": "arrayIndex >= (globalData.devices || []).length ? 'unsigned' : undefined",
+                            "options": [
+                                {
+                                    "value": "unsigned",
+                                    "label": "Unsigned"
+                                },
+                                {
+                                    "value": "home1",
+                                    "label": "WiZ home 1"
+                                },
+                                {
+                                    "value": "home2",
+                                    "label": "WiZ home 2"
+                                },
+                                {
+                                    "value": "_",
+                                    "label": "Unsigned",
+                                    "hidden": "!!data.signingHome"
+                                }
+                            ],
+                            "validator": "data.signingHome === undefined || ['unsigned', 'home1', 'home2'].includes(data.signingHome) || (originalData.devices || []).some(d => d.ip === data.ip && d.signingHome === data.signingHome)",
+                            "validatorErrorText": "setup-home-error",
+                            "validatorNoSaveOnError": false
+                        },
+                        {
+                            "attr": "active",
+                            "type": "checkbox",
+                            "label": "active",
+                            "defaultFunc": "arrayIndex >= (globalData.devices || []).length ? true : undefined",
+                            "xs": 12,
+                            "md": 6
+                        },
+                        {
+                            "attr": "_testConnection",
+                            "type": "sendTo",
+                            "label": "setup-test",
+                            "variant": "outlined",
+                            "xs": 12,
+                            "md": 6,
+                            "defaultFunc": "undefined",
+                            "command": "testDeviceConnection",
+                            "showProcess": true,
+                            "useNative": true,
+                            "jsonData": "{\"address\": ${JSON.stringify(typeof data.ip === \"string\" ? data.ip.slice(0, 255) : \"\")}}",
+                            "result": {
+                                "reachable": "setup-test-reachable"
+                            },
+                            "error": {
+                                "invalidAddress": "setup-test-invalid",
+                                "bindFailed": "setup-test-bind",
+                                "sendFailed": "setup-test-send",
+                                "resolveFailed": "setup-test-dns",
+                                "readRejected": "setup-test-rejected",
+                                "noResponse": "setup-test-silent",
+                                "stopped": "setup-test-stopped-result",
+                                "busy": "setup-test-busy"
+                            }
+                        }
+                    ]
+                },
+                "_signingHelp": {
+                    "type": "staticText",
+                    "text": "setup-signing-help",
+                    "xs": 12
+                },
+                "udpSigningKey": {
+                    "type": "password",
+                    "label": "WiZ home 1 UDP signing key",
+                    "xs": 12,
+                    "md": 6,
+                    "visible": false,
+                    "help": "setup-key1-error",
+                    "validator": "(data.udpSigningKey === originalData.udpSigningKey && !(data.devices || []).some(d => d.active == true && d.signingHome === 'home1' && !(originalData.devices || []).some(o => o.ip === d.ip && o.active == true && o.signingHome === d.signingHome))) || (!data.udpSigningKey && !(data.devices || []).some(d => d.active == true && d.signingHome === 'home1')) || (typeof data.udpSigningKey === 'string' && data.udpSigningKey.length === 32 && /^[\\da-f]{32}$/i.test(data.udpSigningKey))",
+                    "validatorErrorText": "setup-key1-error",
+                    "validatorNoSaveOnError": true
+                },
+                "udpSigningKey2": {
+                    "type": "password",
+                    "label": "WiZ home 2 UDP signing key",
+                    "xs": 12,
+                    "md": 6,
+                    "visible": false,
+                    "help": "setup-key2-error",
+                    "validator": "(data.udpSigningKey2 === originalData.udpSigningKey2 && !(data.devices || []).some(d => d.active == true && d.signingHome === 'home2' && !(originalData.devices || []).some(o => o.ip === d.ip && o.active == true && o.signingHome === d.signingHome))) || (!data.udpSigningKey2 && !(data.devices || []).some(d => d.active == true && d.signingHome === 'home2')) || (typeof data.udpSigningKey2 === 'string' && data.udpSigningKey2.length === 32 && /^[\\da-f]{32}$/i.test(data.udpSigningKey2))",
+                    "validatorErrorText": "setup-key2-error",
+                    "validatorNoSaveOnError": true
+                }
+            }
+        },
+        "connection": {
+            "type": "panel",
+            "label": "setup-connection",
+            "items": {
+                "_networkHelp": {
+                    "type": "staticText",
+                    "text": "setup-network-help",
+                    "xs": 12
+                },
+                "_bindInterface": {
+                    "type": "selectSendTo",
+                    "label": "setup-select-bind",
+                    "xs": 12,
+                    "command": "setupInterfaces",
+                    "data": {
+                        "forPush": false
+                    },
+                    "manual": false,
+                    "hidden": "!_alive",
+                    "default": "",
+                    "doNotSave": true
+                },
+                "bind_ip": {
+                    "type": "text",
+                    "label": "setup-bind",
+                    "trim": false,
+                    "xs": 12,
+                    "md": 6,
+                    "help": "setup-bind-error",
+                    "onChange": {
+                        "alsoDependsOn": ["_bindInterface"],
+                        "ignoreOwnChanges": true,
+                        "calculateFunc": "data._bindInterface ? data._bindInterface : data.bind_ip"
+                    },
+                    "validator": "data.bind_ip === originalData.bind_ip || (typeof data.bind_ip === 'string' && /^(?:(?:25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)$/.test(data.bind_ip) && (+data.bind_ip.split('.')[0] > 0 && +data.bind_ip.split('.')[0] < 224 || data.bind_ip === '0.0.0.0'))",
+                    "validatorErrorText": "setup-bind-error",
+                    "validatorNoSaveOnError": true
+                },
+                "polling_intervall": {
+                    "type": "text",
+                    "label": "setup-polling",
+                    "trim": false,
+                    "xs": 12,
+                    "md": 6,
+                    "help": "${(data.polling_intervall === originalData.polling_intervall || (/^[0-9]+$/.test(String(data.polling_intervall)) && Number(data.polling_intervall) <= 2147483)) ? 'setup-polling-help' : 'setup-seconds-error'}",
+                    "validator": "data.polling_intervall === originalData.polling_intervall || (/^\\d+$/.test(String(data.polling_intervall)) && Number(data.polling_intervall) <= 2147483)",
+                    "validatorErrorText": "setup-seconds-error",
+                    "validatorNoSaveOnError": true
+                },
+                "register_devices": {
+                    "type": "checkbox",
+                    "label": "setup-push",
+                    "xs": 12
+                },
+                "_pushHelp": {
+                    "type": "staticText",
+                    "text": "setup-push-help",
+                    "xs": 12,
+                    "hidden": "data.register_devices !== true"
+                },
+                "_pushInterface": {
+                    "type": "selectSendTo",
+                    "label": "setup-select-push",
+                    "xs": 12,
+                    "command": "setupInterfaces",
+                    "data": {
+                        "forPush": true
+                    },
+                    "manual": false,
+                    "hidden": "!_alive || data.register_devices !== true",
+                    "default": "",
+                    "doNotSave": true
+                },
+                "udpip": {
+                    "type": "text",
+                    "label": "setup-push-ip",
+                    "trim": false,
+                    "xs": 12,
+                    "md": 6,
+                    "help": "setup-push-ip-error",
+                    "hidden": "data.register_devices !== true",
+                    "onChange": {
+                        "alsoDependsOn": ["_pushInterface"],
+                        "ignoreOwnChanges": true,
+                        "calculateFunc": "data._pushInterface ? data._pushInterface.split('|')[0] : data.udpip"
+                    },
+                    "validator": "data.register_devices !== true || (originalData.register_devices === true && data.udpip === originalData.udpip && !!data.udpip) || (typeof data.udpip === 'string' && /^(?:(?:25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)$/.test(data.udpip) && (+data.udpip.split('.')[0] > 0 && +data.udpip.split('.')[0] < 224))",
+                    "validatorErrorText": "setup-push-ip-error",
+                    "validatorNoSaveOnError": true
+                },
+                "udpmac": {
+                    "type": "text",
+                    "label": "setup-push-mac",
+                    "trim": false,
+                    "xs": 12,
+                    "md": 6,
+                    "help": "setup-mac-error",
+                    "hidden": "data.register_devices !== true",
+                    "onChange": {
+                        "alsoDependsOn": ["_pushInterface"],
+                        "ignoreOwnChanges": true,
+                        "calculateFunc": "data._pushInterface ? data._pushInterface.split('|')[1] : data.udpmac"
+                    },
+                    "validator": "data.register_devices !== true || (originalData.register_devices === true && data.udpmac === originalData.udpmac && !!data.udpmac) || (typeof data.udpmac === 'string' && /^(?:[\\da-f]{12}|(?:[\\da-f]{2}:){5}[\\da-f]{2})$/i.test(data.udpmac))",
+                    "validatorErrorText": "setup-mac-error",
+                    "validatorNoSaveOnError": true
+                }
+            }
+        },
+        "advanced": {
+            "type": "panel",
+            "label": "setup-advanced",
+            "items": {
+                "listed_online": {
+                    "type": "text",
+                    "label": "listed_online",
+                    "trim": false,
+                    "xs": 12,
+                    "md": 6,
+                    "help": "${(data.listed_online === originalData.listed_online || (/^[0-9]+$/.test(String(data.listed_online)) && Number(data.listed_online) <= 2147483)) ? 'setup-online-help' : 'setup-seconds-error'}",
+                    "validator": "data.listed_online === originalData.listed_online || (/^\\d+$/.test(String(data.listed_online)) && Number(data.listed_online) <= 2147483)",
+                    "validatorErrorText": "setup-seconds-error",
+                    "validatorNoSaveOnError": true
+                },
+                "signedReplyClockSkewSeconds": {
+                    "type": "number",
+                    "label": "Signed reply clock skew tolerance (s)",
+                    "xs": 12,
+                    "md": 6,
+                    "min": 0,
+                    "step": 1,
+                    "max": 9007199254740991,
+                    "placeholder": "60",
+                    "help": "${(data.signedReplyClockSkewSeconds === originalData.signedReplyClockSkewSeconds || (Number.isSafeInteger(data.signedReplyClockSkewSeconds) && data.signedReplyClockSkewSeconds >= 0)) ? 'setup-skew-help' : 'setup-skew-error'}",
+                    "validator": "data.signedReplyClockSkewSeconds === originalData.signedReplyClockSkewSeconds || (Number.isSafeInteger(data.signedReplyClockSkewSeconds) && data.signedReplyClockSkewSeconds >= 0)",
+                    "validatorErrorText": "setup-skew-error",
+                    "validatorNoSaveOnError": true
+                }
+            }
+        }
+    }
+}
