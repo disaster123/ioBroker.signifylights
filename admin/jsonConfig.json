@@ -119,7 +119,7 @@
                             "label": "UDP signing",
                             "xs": 12,
                             "md": 6,
-                            "defaultFunc": "arrayIndex >= (globalData.devices || []).length ? 'unsigned' : undefined",
+                            "defaultFunc": "arrayIndex >= (globalData.devices || []).length || data.signingHome === undefined ? 'unsigned' : undefined",
                             "options": [
                                 {
                                     "value": "unsigned",
@@ -132,11 +132,6 @@
                                 {
                                     "value": "home2",
                                     "label": "WiZ home 2"
-                                },
-                                {
-                                    "value": "_",
-                                    "label": "Unsigned",
-                                    "hidden": "!!data.signingHome"
                                 }
                             ],
                             "validator": "data.signingHome === undefined || ['unsigned', 'home1', 'home2'].includes(data.signingHome) || (originalData.devices || []).some(d => d.ip === data.ip && d.signingHome === data.signingHome)",
