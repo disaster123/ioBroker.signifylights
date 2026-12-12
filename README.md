@@ -49,8 +49,6 @@ For devices that require signed UDP writes, configure the signing key for their 
 
 Existing devices and rows set to **Unsigned** use legacy writes. For a second WiZ home, use the second password field and select **WiZ home 2** for its devices. Each device address should appear once. Both keys use ioBroker's encrypted and protected native settings. Each device row stores only the home selection. For more than two homes, use additional instances on separate hosts or bind each instance to a distinct local IPv4 address. Every instance binds UDP ports 38899 and 38900, and a wildcard bind (`0.0.0.0`) conflicts with other instances on the same host.
 
-**Admin compatibility issue:** The native Admin save handler writes decrypted native settings, including both signing keys, to the local browser console. This requires an upstream fix before the migration can be released without that exposure. Keep browser console captures private. [Admin save implementation](https://github.com/ioBroker/json-config/blob/master/src/JsonConfig.tsx#L718-L719)
-
 Signing applies to `setPilot`. Reads and registration use their existing UDP format. Each send attempt generates a fresh signature. A signed write completes only when the adapter verifies the HMAC over the reply's compact `result` or `error` object. An authenticated rejection stops retries. If the home key is wrong, even the bulb's rejection may fail verification. Check the selected home, key, firmware and host clock when diagnosing timeouts or rejections. Retries always use signing. [pywizlight signing reference](https://github.com/sbidy/pywizlight/pull/216) · [Firmware and reply format](https://github.com/sbidy/pywizlight/issues/213)
 
 Signed writes omit the request ID and run one at a time per device. After retries or exhaustion of a write that sent a datagram, the adapter waits one second before sending the next write so delayed replies can drain.
@@ -136,7 +134,6 @@ their diagnostic logging.
 - (disaster123) Individual RGB and white channel controls can switch signed lamps from scenes to static colors. A single RGB channel edit can also switch a signed lamp from white to static RGB. **Color (scene 0)** restores a static setting or uses a fallback color, and all-zero channel edits leave an active scene running. Mixed-color scene exits that restore remembered RGB still await physical lamp verification. (#156)
 - (disaster123) Improved matching for legacy UDP replies without request IDs and handling for device rejections and validated status pushes. Periodic polling logs one warning per device outage and an info message on recovery. (#147, #153, #158)
 - (disaster123) Removed the scene ID upper limit for new and existing device states, enabling scenes such as 201. (#160)
-- (disaster123) **Known issue:** Affected Admin versions log decrypted settings, including WiZ signing keys, to the local browser console on save. Keep console captures private. See [WiZ verified local control](#wiz-verified-local-control).
 
 ### 1.0.2 (2026-09-13)
 - (disaster123) Hue changes now preserve the current saturation and brightness.
