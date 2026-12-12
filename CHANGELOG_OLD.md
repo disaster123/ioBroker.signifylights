@@ -1,4 +1,7 @@
 # Older changes
+## 0.4.4 (2025-04-21)
+* fix minimum deps
+
 ## 0.4.3 (2025-03-25)
 * added ESP25_MHORGB_01
 * added ESP24_SHRGB_01
