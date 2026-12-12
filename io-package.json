@@ -1,9 +1,22 @@
 {
   "common": {
     "name": "signifylights",
-    "version": "1.0.2",
+    "version": "2.0.0",
     "tier": 3,
     "news": {
+      "2.0.0": {
+        "en": "Setup moves to JSON Config (Admin 7.6.20+). Existing settings carry over, and new instances start with push registration off.\nAdded optional signed WiZ writes and a read-only UDP connection test. Improved UDP and scene handling and removed the upper scene ID limit.\nOn affected Admin versions, saving settings logs WiZ signing keys to the browser console.",
+        "de": "Die Einrichtung wechselt zu JSON Config (Admin 7.6.20+). Bestehende Einstellungen bleiben erhalten. Bei neuen Instanzen ist die Push-Registrierung deaktiviert.\nNeu sind optionale signierte WiZ-Schreibbefehle und ein schreibgeschützter UDP-Verbindungstest. UDP- und Szenenverarbeitung wurden verbessert. Die Obergrenze für Szenen-IDs entfällt.\nBetroffene Admin-Versionen protokollieren beim Speichern WiZ-Signaturschlüssel in der Browserkonsole.",
+        "ru": "Настройка перенесена в JSON Config (Admin 7.6.20+). Текущие настройки сохраняются. В новых экземплярах регистрация для push-обновлений отключена.\nДобавлены опциональные подписанные команды WiZ и проверка UDP-соединения без записи. Улучшена обработка UDP и сцен, снят верхний предел идентификаторов сцен.\nЗатронутые версии Admin при сохранении выводят ключи подписи WiZ в консоль браузера.",
+        "pt": "A configuração passa para o JSON Config (Admin 7.6.20+). As configurações existentes são mantidas e as novas instâncias começam com o registo para atualizações push desativado.\nForam adicionados comandos WiZ assinados opcionais e um teste de ligação UDP só de leitura. Melhorou o tratamento de UDP e de cenas e foi removido o limite máximo dos IDs de cena.\nAs versões afetadas do Admin registam as chaves de assinatura WiZ na consola do navegador ao guardar.",
+        "nl": "De instellingen verhuizen naar JSON Config (Admin 7.6.20+). Bestaande instellingen blijven behouden. Pushregistratie staat uit bij nieuwe instanties.\nOptionele ondertekende WiZ-opdrachten en een UDP-verbindingstest zonder schrijfacties toegevoegd. De afhandeling van UDP en scènes is verbeterd en de bovengrens voor scène-ID's is verwijderd.\nGetroffen Admin-versies loggen bij het opslaan WiZ-ondertekeningssleutels in de browserconsole.",
+        "fr": "La configuration passe à JSON Config (Admin 7.6.20+). Les paramètres existants sont conservés. Les mises à jour push sont désactivées par défaut pour les nouvelles instances.\nAjout de commandes WiZ signées facultatives et d’un test de connexion UDP en lecture seule. La gestion d’UDP et des scènes est améliorée et la limite supérieure des identifiants de scène est supprimée.\nLors de l’enregistrement, les versions concernées d’Admin consignent les clés de signature WiZ dans la console du navigateur.",
+        "it": "La configurazione passa a JSON Config (Admin 7.6.20+). Le impostazioni esistenti vengono conservate. La registrazione per gli aggiornamenti push è disattivata nelle nuove istanze.\nAggiunti comandi WiZ firmati opzionali e un test di connessione UDP in sola lettura. Migliorata la gestione di UDP e delle scene e rimosso il limite massimo degli ID delle scene.\nAl salvataggio, le versioni interessate di Admin registrano le chiavi di firma WiZ nella console del browser.",
+        "es": "La configuración pasa a JSON Config (Admin 7.6.20+). Se conservan los ajustes existentes. El registro para actualizaciones push está desactivado en las instancias nuevas.\nSe añadieron comandos WiZ firmados opcionales y una prueba de conexión UDP de solo lectura. Se mejoró el manejo de UDP y de las escenas y se eliminó el límite superior de los identificadores de escena.\nLas versiones afectadas de Admin registran las claves de firma WiZ en la consola del navegador al guardar.",
+        "pl": "Konfigurację przeniesiono do JSON Config (Admin 7.6.20+). Dotychczasowe ustawienia są zachowane. Rejestracja aktualizacji push jest wyłączona w nowych instancjach.\nDodano opcjonalne podpisywanie poleceń WiZ i test połączenia UDP w trybie tylko do odczytu. Usprawniono obsługę UDP i scen oraz usunięto górny limit identyfikatorów scen.\nW wersjach Admin, których dotyczy problem, zapisanie ustawień powoduje wypisanie kluczy podpisu WiZ w konsoli przeglądarki.",
+        "uk": "Налаштування перенесено до JSON Config (Admin 7.6.20+). Наявні налаштування зберігаються. У нових екземплярах реєстрацію для push-оновлень вимкнено.\nДодано опційні підписані команди WiZ і перевірку UDP-з’єднання без запису. Поліпшено обробку UDP і сцен та вилучено верхню межу ідентифікаторів сцен.\nУ версіях Admin, яких стосується проблема, під час збереження ключі підпису WiZ виводяться в консоль браузера.",
+        "zh-cn": "设置现使用 JSON Config（需要 Admin 7.6.20 或更高版本）。现有设置会保留，新实例默认关闭推送注册。\n新增可选的 WiZ 签名写入和只读 UDP 连接测试，改进了 UDP 和场景处理，并移除了场景 ID 的上限。\n受影响的 Admin 版本在保存时会将 WiZ 签名密钥输出到浏览器控制台。"
+      },
       "1.0.2": {
         "en": "Hue changes now preserve the current saturation and brightness.\nCorrected configuration defaults and improved handling of missing device states.\nReplaced the UUID dependency with Node.js built-in UUID generation.\nUpdated development tools and made type checks and regression tests mandatory in CI.",
         "de": "Änderungen des Farbtons behalten nun die aktuelle Sättigung und Helligkeit bei.\nKonfigurationsdefaults korrigiert und den Umgang mit fehlenden Gerätestatus verbessert.\nDie UUID-Abhängigkeit durch die integrierte UUID-Erzeugung von Node.js ersetzt.\nEntwicklungswerkzeuge aktualisiert und Typprüfungen sowie Regressionstests in CI verpflichtend gemacht.",
@@ -81,19 +94,6 @@
         "pl": "dodano ESP25 _ MHORGB _ 01\ndodano ESP24 _ SHRGB _ 01\nfix hex color",
         "uk": "додано ESP25_MHORGB_01\nдодано ESP24_SHRGB_01\nфіксувати колір шістки",
         "zh-cn": "添加 ESP25_MHORGB_01\n添加 ESP24_SHRGB_01\n修复六进制颜色"
-      },
-      "0.4.2": {
-        "en": "implement responsive design in config page (thx simatec)",
-        "de": "responsive design in config page implementieren (thx simatec)",
-        "ru": "реализовать отзывчивый дизайн на странице настройки (thx simatec)",
-        "pt": "implementar design responsivo na página de configuração (thx simatec)",
-        "nl": "responsive design implementeren in config pagina (thx simatec)",
-        "fr": "implémenter la conception réactive dans la page de configuration (thx simatec)",
-        "it": "implementare il design reattivo nella pagina di configurazione (thx simatec)",
-        "es": "implementar diseño receptivo en la página de config (thx simatec)",
-        "pl": "implementuj responsywny projekt na stronie konfiguracyjnej (thx simatec)",
-        "uk": "реалізувати чуйний дизайн на сторінці налаштувань (thx simatec)",
-        "zh-cn": "在配置页面中执行响应性设计 (thx simatec)"
       }
     },
     "titleLang": {

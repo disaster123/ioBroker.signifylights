@@ -129,17 +129,14 @@ poll from marking the device offline. Command and protocol failures retain
 their diagnostic logging.
 
 ## Changelog
-### **WORK IN PROGRESS**
-- (disaster123) Migrated setup to native JSON Config with adapter-host interface selection, localized validation and a read-only UDP test. New instances poll every 30 seconds with push registration off. (#166)
-- (disaster123) Added optional HMAC-signed local control for newer WiZ firmware, with protected signing keys and per-device home selection.
-- (disaster123) Improved UDP response diagnostics and handling of device rejections, missing request IDs and false offline states.
-- (disaster123) Added ordered signed writes and state readback, including switching between white and RGB modes using individual color channels.
-- (disaster123) Reduced WiZ startup log noise and accepted validated status pushes from unexpected UDP ports. (#153)
-- (disaster123) Fixed signed WiZ scene exits through individual RGB and white channel writes and the Color (scene 0) control. (#156)
-- (disaster123) Kept active scenes running on all-zero channel edits and refreshed reported states after signed color rejections. (#156)
-- (disaster123) Preserved remembered static RGB when leaving a signed WiZ scene through a white channel edit. (#156)
-- (disaster123) Log one periodic status polling warning per device outage and an info message on recovery. (#158)
-- (disaster123) Removed the upper limit on scene IDs for new and existing devices so they can use scenes such as 201. (#160)
+### 2.0.0 (2026-12-12)
+
+- (disaster123) **Upgrade:** Instance settings move to native JSON Config in ioBroker Admin 7.6.20 or newer. Existing device addresses and connection settings carry over. New instances poll every 30 seconds with push registration disabled. Enable it under **Connection** if you rely on push updates, for example when recreating an instance. The setup includes adapter-host interface selection, localized validation and a read-only UDP connection test. (#166)
+- (disaster123) Added optional signed local writes for WiZ devices that require verified controls. In **Devices**, enter the UDP signing key for the device's WiZ home and select that home in the device row. Device rows without a signing selection default to **Unsigned**. Signed writes run in order, verify device replies, and use configurable reply clock tolerance and color state readback. (#151, #154)
+- (disaster123) Individual RGB and white channel controls can switch signed lamps from scenes to static colors. A single RGB channel edit can also switch a signed lamp from white to static RGB. **Color (scene 0)** restores a static setting or uses a fallback color, and all-zero channel edits leave an active scene running. Mixed-color scene exits that restore remembered RGB still await physical lamp verification. (#156)
+- (disaster123) Improved matching for legacy UDP replies without request IDs and handling for device rejections and validated status pushes. Periodic polling logs one warning per device outage and an info message on recovery. (#147, #153, #158)
+- (disaster123) Removed the scene ID upper limit for new and existing device states, enabling scenes such as 201. (#160)
+- (disaster123) **Known issue:** Affected Admin versions log decrypted settings, including WiZ signing keys, to the local browser console on save. Keep console captures private. See [WiZ verified local control](#wiz-verified-local-control).
 
 ### 1.0.2 (2026-09-13)
 - (disaster123) Hue changes now preserve the current saturation and brightness.
@@ -157,9 +154,6 @@ their diagnostic logging.
   to automatically support new devices without the need to get added
 
 ### 0.4.5 (2025-04-21)
-* fix minimum deps
-
-### 0.4.4 (2025-04-21)
 * fix minimum deps
 
 [Older changelogs can be found there](CHANGELOG_OLD.md)
