@@ -318,10 +318,26 @@
                     "md": 6,
                     "lg": 6,
                     "xl": 6,
-                    "help": "${(data.polling_intervall === originalData.polling_intervall || (/^[0-9]+$/.test(String(data.polling_intervall)) && Number(data.polling_intervall) <= 2147483)) ? 'setup-polling-help' : 'setup-seconds-error'}",
+                    "help": "setup-polling-help",
                     "validator": "data.polling_intervall === originalData.polling_intervall || (/^\\d+$/.test(String(data.polling_intervall)) && Number(data.polling_intervall) <= 2147483)",
                     "validatorErrorText": "setup-seconds-error",
                     "validatorNoSaveOnError": true
+                },
+                "_polling_intervallError": {
+                    "type": "staticText",
+                    "text": "setup-seconds-error",
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 12,
+                    "xl": 12,
+                    "hidden": "(data.polling_intervall === originalData.polling_intervall || (/^\\d+$/.test(String(data.polling_intervall)) && Number(data.polling_intervall) <= 2147483))",
+                    "style": {
+                        "color": "#a52319"
+                    },
+                    "darkStyle": {
+                        "color": "#ffaca6"
+                    }
                 },
                 "register_devices": {
                     "type": "checkbox",
@@ -414,10 +430,26 @@
                     "md": 6,
                     "lg": 6,
                     "xl": 6,
-                    "help": "${(data.listed_online === originalData.listed_online || (/^[0-9]+$/.test(String(data.listed_online)) && Number(data.listed_online) <= 2147483)) ? 'setup-online-help' : 'setup-seconds-error'}",
+                    "help": "setup-online-help",
                     "validator": "data.listed_online === originalData.listed_online || (/^\\d+$/.test(String(data.listed_online)) && Number(data.listed_online) <= 2147483)",
                     "validatorErrorText": "setup-seconds-error",
                     "validatorNoSaveOnError": true
+                },
+                "_listed_onlineError": {
+                    "type": "staticText",
+                    "text": "setup-seconds-error",
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 12,
+                    "xl": 12,
+                    "hidden": "(data.listed_online === originalData.listed_online || (/^\\d+$/.test(String(data.listed_online)) && Number(data.listed_online) <= 2147483))",
+                    "style": {
+                        "color": "#a52319"
+                    },
+                    "darkStyle": {
+                        "color": "#ffaca6"
+                    }
                 },
                 "signedReplyClockSkewSeconds": {
                     "type": "number",
@@ -431,10 +463,26 @@
                     "step": 1,
                     "max": 9007199254740991,
                     "placeholder": "60",
-                    "help": "${(data.signedReplyClockSkewSeconds === originalData.signedReplyClockSkewSeconds || (Number.isSafeInteger(data.signedReplyClockSkewSeconds) && data.signedReplyClockSkewSeconds >= 0)) ? 'setup-skew-help' : 'setup-skew-error'}",
+                    "help": "setup-skew-help",
                     "validator": "data.signedReplyClockSkewSeconds === originalData.signedReplyClockSkewSeconds || (Number.isSafeInteger(data.signedReplyClockSkewSeconds) && data.signedReplyClockSkewSeconds >= 0)",
                     "validatorErrorText": "setup-skew-error",
                     "validatorNoSaveOnError": true
+                },
+                "_signedReplyClockSkewSecondsError": {
+                    "type": "staticText",
+                    "text": "setup-skew-error",
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 12,
+                    "xl": 12,
+                    "hidden": "(data.signedReplyClockSkewSeconds === originalData.signedReplyClockSkewSeconds || (Number.isSafeInteger(data.signedReplyClockSkewSeconds) && data.signedReplyClockSkewSeconds >= 0))",
+                    "style": {
+                        "color": "#a52319"
+                    },
+                    "darkStyle": {
+                        "color": "#ffaca6"
+                    }
                 }
             }
         }
