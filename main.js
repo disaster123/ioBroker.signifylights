@@ -1903,6 +1903,7 @@ class Signifylights extends utils.Adapter {
                 this.nextConnectionTest = Date.now() + 1000;
                 try {
                     result = await testConnection(
+                        this,
                         message.message?.address,
                         this.config.bind_ip,
                         this.connectionTest.signal,
