@@ -1,4 +1,7 @@
 # Older changes
+## 0.4.5 (2025-04-21)
+* fix minimum deps
+
 ## 0.4.4 (2025-04-21)
 * fix minimum deps
 

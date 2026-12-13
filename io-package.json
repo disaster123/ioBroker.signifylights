@@ -1,9 +1,22 @@
 {
   "common": {
     "name": "signifylights",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "tier": 3,
     "news": {
+      "2.0.1": {
+        "en": "Extra successful WiZ UDP replies from configured devices are logged at debug level when no sent request for that method is pending.",
+        "de": "Zusätzliche erfolgreiche WiZ-UDP-Antworten von konfigurierten Geräten werden auf Debug-Ebene protokolliert, wenn für die jeweilige Methode keine gesendete Anfrage mehr offen ist.",
+        "ru": "Дополнительные успешные UDP-ответы WiZ от настроенных устройств записываются на уровне отладки, если для этого метода нет отправленных запросов, ожидающих ответа.",
+        "pt": "As respostas UDP WiZ adicionais bem-sucedidas de dispositivos configurados são registadas no nível de depuração quando não há pedidos enviados para esse método a aguardar resposta.",
+        "nl": "Extra succesvolle WiZ UDP-antwoorden van geconfigureerde apparaten worden op debugniveau vastgelegd wanneer er voor die methode geen verzonden verzoek meer openstaat.",
+        "fr": "Les réponses UDP WiZ supplémentaires indiquant un succès provenant d’appareils configurés sont journalisées au niveau débogage lorsqu’aucune requête envoyée pour cette méthode n’est en attente.",
+        "it": "Le risposte UDP WiZ aggiuntive con esito positivo dei dispositivi configurati vengono registrate a livello di debug quando nessuna richiesta inviata per quel metodo è in attesa di risposta.",
+        "es": "Las respuestas UDP WiZ adicionales satisfactorias de dispositivos configurados se registran en el nivel de depuración cuando no hay ninguna solicitud enviada para ese método pendiente de respuesta.",
+        "pl": "Dodatkowe prawidłowe odpowiedzi UDP WiZ ze skonfigurowanych urządzeń są zapisywane na poziomie debugowania, gdy dla danej metody nie ma wysłanych żądań oczekujących na odpowiedź.",
+        "uk": "Додаткові успішні UDP-відповіді WiZ від налаштованих пристроїв записуються на рівні налагодження, якщо для цього методу немає надісланих запитів, що очікують на відповідь.",
+        "zh-cn": "如果没有已发送且仍在等待该方法响应的请求，已配置设备发来的额外 WiZ UDP 成功响应将记录在调试级别。"
+      },
       "2.0.0": {
         "en": "Setup moves to JSON Config (Admin 7.6.20+). Existing settings carry over, and new instances start with push registration off.\nAdded optional signed WiZ writes and a read-only UDP connection test. Improved UDP and scene handling and removed the upper scene ID limit.",
         "de": "Die Einrichtung wechselt zu JSON Config (Admin 7.6.20+). Bestehende Einstellungen bleiben erhalten. Bei neuen Instanzen ist die Push-Registrierung deaktiviert.\nNeu sind optionale signierte WiZ-Schreibbefehle und ein schreibgeschützter UDP-Verbindungstest. UDP- und Szenenverarbeitung wurden verbessert. Die Obergrenze für Szenen-IDs entfällt.",
@@ -81,19 +94,6 @@
         "pl": "nastawić minimalne poziomy",
         "uk": "фіксувати мінімальні депси",
         "zh-cn": "固定最小音符"
-      },
-      "0.4.3": {
-        "en": "added ESP25_MHORGB_01\nadded ESP24_SHRGB_01\nfix hex color",
-        "de": "eSP25_MHORGB_01\neSP24_SHRGB_01\nhexenfarbe",
-        "ru": "eSP25_MHORGB_01\nдобавлено: ESP24_SHRGB_01\nфиксировать цвет шести",
-        "pt": "adicionado ESP25_MHORGB_01\nadicionado ESP24_SHRGB_01\ncor do hex",
-        "nl": "eSP25_MHORGB_01 toegevoegd\neSP24_SHRGB_01 toegevoegd\nfix hex kleur",
-        "fr": "ajouter ESP25_MHORGB_01\najouté ESP24_SHRGB_01\nfixer la couleur de l'hexagone",
-        "it": "aggiunto ESP25_MHORGB_01\naggiunto ESP24_SHRGB_01\nfissare il colore esagonale",
-        "es": "añadido ESP25_MHORGB_01\nañadido ESP24_SHRGB_01\nhex color",
-        "pl": "dodano ESP25 _ MHORGB _ 01\ndodano ESP24 _ SHRGB _ 01\nfix hex color",
-        "uk": "додано ESP25_MHORGB_01\nдодано ESP24_SHRGB_01\nфіксувати колір шістки",
-        "zh-cn": "添加 ESP25_MHORGB_01\n添加 ESP24_SHRGB_01\n修复六进制颜色"
       }
     },
     "titleLang": {

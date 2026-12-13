@@ -544,6 +544,10 @@ class Signifylights extends utils.Adapter {
             }
         }
         const blocked = !hasID && !pollSnapshot && candidates.some(([, data]) => data.idlessBlocked);
+        const success =
+            resultValid &&
+            (['getPilot', 'getSystemConfig'].includes(method) ||
+                (['setPilot', 'registration'].includes(method) && msg.result.success === true));
         if (!current || matches.length === 0 || ambiguous || blocked) {
             if (method === 'getPilot') {
                 const traceReason = ambiguous ? 'ambiguous' : blocked ? 'idless-blocked' : 'unmatched';
@@ -558,6 +562,23 @@ class Signifylights extends utils.Adapter {
                     matches,
                 );
             }
+            // Look across ports so a reply on the other WiZ port still warns when its method is pending.
+            if (
+                current &&
+                envelope === 'result' &&
+                success &&
+                !rejected &&
+                (!hasID || Number.isSafeInteger(msg.id)) &&
+                !entries.some(([, data]) => data.message.method === method)
+            ) {
+                // getPilot already emitted its bounded correlation trace above.
+                if (method !== 'getPilot' && this.WIZ__ALLOW_UDP_TRACE(`${method}/unmatched`)) {
+                    this.log.debug(
+                        `UDP ${source} ${method}: ignored successful reply with no outstanding request for this method`,
+                    );
+                }
+                return;
+            }
             const reason = ambiguous
                 ? 'ambiguous reply'
                 : blocked
@@ -566,10 +587,6 @@ class Signifylights extends utils.Adapter {
             this.log.warn(`UDP ${source} ${method}: ${reason}${detail}; pending requests retained`);
             return;
         }
-        const success =
-            resultValid &&
-            (['getPilot', 'getSystemConfig'].includes(method) ||
-                (['setPilot', 'registration'].includes(method) && msg.result.success === true));
         if ((hasError && !errorValid) || (!rejected && !success)) {
             if (method === 'getPilot') {
                 this.WIZ__TRACE_PILOT(
