@@ -122,6 +122,86 @@ describe('UDP response handling', () => {
         });
     }
 
+    for (const level of ['info', 'debug']) {
+        it(`ignores extra ID=0 poll replies after a retry at ${level} level`, async () => {
+            const f = fixture();
+            f.adapter.log.level = level;
+            await f.startPoll();
+            f.timers[0]();
+            await new Promise(setImmediate);
+            assert.equal(f.sends.length, 2);
+
+            f.receive({ method: 'getPilot', id: 0, result: { dimming: 42 } });
+            assert.deepEqual(f.adapter.MESSAGEQUEUE[host], {});
+            f.updates.length = 0;
+            for (let i = 0; i < 12; i++) {
+                f.receive({ method: 'getPilot', id: 0, result: { dimming: 10 } });
+            }
+            assert.deepEqual(f.warnings, []);
+            assert.deepEqual(f.adapter.MESSAGEQUEUE[host], {});
+            assert.deepEqual(f.updates, Array(12).fill({ online: true }));
+            const traces = f.debug.filter(value => value.includes('correlation=unmatched'));
+            assert.equal(traces.length, level === 'debug' ? 8 : 0);
+            if (level === 'debug') {
+                assert.match(
+                    traces[0],
+                    /replyId=0 currentEndpoint=true sent=0 samePort=0 sameMethod=0 sameMethodPort=0 matches=0/,
+                );
+                assert.match(traces[0], /possibleLate=0 possibleDuplicate=1/);
+            }
+        });
+    }
+
+    for (const [method, result] of Object.entries({
+        registration: { success: true },
+        getSystemConfig: { mac: deviceMac },
+    })) {
+        it(`logs extra successful ${method} replies at debug with only an unrelated request sent`, () => {
+            const f = fixture();
+            f.adapter.log.level = 'debug';
+            const key = f.pending('getPilot', 0);
+            const unsent = f.pending(method);
+            f.adapter.MESSAGEQUEUE[host][unsent].endpointSends = 0;
+            for (let i = 0; i < 12; i++) {
+                f.receive({ method, result });
+            }
+            assert.deepEqual(f.warnings, []);
+            assert.equal(f.debug.filter(value => value.includes(`${method}: ignored successful reply`)).length, 8);
+            assert.deepEqual(Object.keys(f.adapter.MESSAGEQUEUE[host]), [key, unsent]);
+            assert.deepEqual(f.updates, Array(12).fill({ online: true }));
+        });
+    }
+
+    it('warns for wrong getPilot IDs and ports when a sent poll is outstanding', () => {
+        const f = fixture();
+        const key = f.pending('getPilot', 1234);
+        f.receive({ method: 'getPilot', id: 9999, result: { state: true } });
+        f.receive({ method: 'getPilot', id: 1234, result: { state: true } }, { address: host, port: 38900 });
+        assert.deepEqual(Object.keys(f.adapter.MESSAGEQUEUE[host]), [key]);
+        assert.equal(f.warnings.length, 2);
+        assert.ok(f.warnings.every(value => value.includes('unmatched reply (method/port/ID)')));
+    });
+
+    it('warns for unmatched malformed replies, rejections and replies from another address', () => {
+        const f = fixture();
+        for (const body of [
+            { result: null },
+            { result: { state: true }, params: {} },
+            { result: { success: false } },
+            { error: { code: -32605 } },
+            { error: {} },
+            { id: null, result: { state: true } },
+        ]) {
+            f.receive({ method: 'getPilot', id: 0, ...body });
+        }
+        f.receive({ method: 'getPilot', id: 0, result: { state: true } }, { address: '192.0.2.2', port });
+        assert.equal(f.warnings.length, 7);
+        assert.ok(f.warnings.every(value => value.includes('unmatched reply')));
+        assert.match(f.warnings[2], /success=false/);
+        assert.match(f.warnings[3], /rejected code=-32605/);
+        assert.deepEqual(f.adapter.MESSAGEQUEUE[host], {});
+    });
+
     for (const value of ['{SECRET', 'null', '[]', '42', '"SECRET"']) {
         it(`handles malformed/non-object JSON safely (${value[0]})`, async () => {
             const f = fixture();
@@ -157,7 +237,7 @@ describe('UDP response handling', () => {
         f.receive({ method: 'syncPilot', params: { state: true } }, { address: host, port: startupPort });
         f.receive({ method: 'getSystemConfig', id: 4321, result: { mac: deviceMac } }, { address: host, port: 38900 });
         assert.deepEqual(f.info, []);
-        assert.match(f.warnings.at(-1), /unmatched reply/);
+        assert.equal(f.warnings.length, 1);
         f.receive({ method: 'syncPilot', params: { state: true } }, { address: host, port: 38900 });
         f.receive({ method: 'syncPilot', params: { state: true } }, { address: host, port: 38900 });
         assert.equal(f.info.length, 1);
